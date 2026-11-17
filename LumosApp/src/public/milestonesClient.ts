@@ -589,6 +589,28 @@ document.addEventListener('DOMContentLoaded', () => {
 
   if (editsEnabled) {
     document.getElementById('add-new-milestone')?.addEventListener('click', () => startAddNewMilestone());
+
+    const showOnChartsToggle = document.getElementById('show-milestones-on-charts') as HTMLInputElement | null;
+    showOnChartsToggle?.addEventListener('change', async () => {
+      const desired = showOnChartsToggle.checked;
+      showOnChartsToggle.disabled = true;
+      try {
+        const response = await fetch('/request/milestoneSettings', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ showOnCharts: desired }),
+        });
+        if (!response.ok) {
+          throw new Error(`Failed to save setting: ${response.status}`);
+        }
+      } catch (error) {
+        console.error('Error saving milestone chart setting:', error);
+        showOnChartsToggle.checked = !desired;
+        alert('Failed to save the "Show milestones on charts" setting.');
+      } finally {
+        showOnChartsToggle.disabled = false;
+      }
+    });
   }
 
   document.addEventListener('click', async (e) => {

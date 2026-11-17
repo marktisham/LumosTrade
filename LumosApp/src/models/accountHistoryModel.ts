@@ -1,10 +1,12 @@
 import { DataAccess } from 'lumostrade';
 import { AppDataAccess } from '../database/AppDataAccess';
+import { GetMilestoneSettings } from '../utils/MilestoneSettings';
 
 export async function getAccountHistoryData() {
   const accounts = await DataAccess.GetAccounts();
   const milestones = await AppDataAccess.GetMilestones();
   const brokers = await DataAccess.GetBrokers();
+  const milestoneSettings = await GetMilestoneSettings();
   
   return {
     title: 'Account History',
@@ -21,6 +23,7 @@ export async function getAccountHistoryData() {
       DayEnd: m.DayEnd ? m.DayEnd.toISOString().split('T')[0] : null
     }))
     ,
+    showMilestonesOnCharts: milestoneSettings.showOnCharts,
     brokers: brokers.map(b => ({ BrokerID: b.BrokerID, Name: b.Name }))
   };
 }

@@ -6,6 +6,7 @@ const Highcharts = (window as any).Highcharts;
 
 // Access Milestones from window object
 const MILESTONES = (window as any).lumos?.milestones || [];
+const SHOW_MILESTONES_ON_CHARTS = (window as any).lumos?.showMilestonesOnCharts !== false;
 
 type AccountHistoryBalanceRow = {
   AccountID: number | null;
@@ -148,6 +149,7 @@ const formatDateTime = (value: string): string => {
 
 // Helper function to generate milestone plotLines for charts
 const getMilestonePlotLines = (accountId: number | null, startDate: string | null, endDate: string | null): any[] => {
+  if (!SHOW_MILESTONES_ON_CHARTS) return [];
   if (!MILESTONES || MILESTONES.length === 0) return [];
   
   // Filter milestones by account

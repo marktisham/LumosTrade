@@ -75,6 +75,7 @@
 <script>
   window.lumos = window.lumos || {};
   window.lumos.milestones = <%- JSON.stringify(milestones) %>;
+  window.lumos.showMilestonesOnCharts = <%- JSON.stringify(typeof showMilestonesOnCharts === 'undefined' ? true : showMilestonesOnCharts) %>;
   window.lumosAccountsBrokers = <%- JSON.stringify(brokers || []) %>;
 </script>
 <script src="/common/bookmarkBar.js"></script>
