@@ -18,6 +18,26 @@ export class DateFilter {
            value === 'lastYear';
   }
 
+  /**
+   * Monday of the week containing the given date (a UTC-midnight date holder), so weeks match the weekly
+   * account rollups. A Sunday belongs to the week that started six days earlier.
+   */
+  static startOfWeek(date: Date): Date {
+    const start = new Date(date);
+    const day = start.getUTCDay(); // 0 Sun .. 6 Sat
+    start.setUTCDate(start.getUTCDate() - (day === 0 ? 6 : day - 1));
+    return start;
+  }
+
+  /**
+   * The same day the given number of months earlier (month is 1-12), as a UTC-midnight date holder. The day is
+   * capped at the end of a shorter month: six months before Aug 31 is Feb 28 (or 29), not Mar 3.
+   */
+  static monthsBefore(year: number, month: number, day: number, months: number): Date {
+    const lastDayOfTargetMonth = new Date(Date.UTC(year, month - 1 - months + 1, 0)).getUTCDate();
+    return new Date(Date.UTC(year, month - 1 - months, Math.min(day, lastDayOfTargetMonth)));
+  }
+
   static isValidSpecificDate(value: string): boolean {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
     const d = new Date(value);
@@ -55,8 +75,7 @@ export class DateFilter {
         break;
       }
       case 'THIS_WEEK': {
-        startEt = new Date(todayDate);
-        startEt.setUTCDate(startEt.getUTCDate() - startEt.getUTCDay());
+        startEt = DateFilter.startOfWeek(todayDate);
         endEt = new Date(startEt);
         endEt.setUTCDate(endEt.getUTCDate() + 7);
         break;
@@ -100,7 +119,7 @@ export class DateFilter {
         break;
       }
       case 'LAST_6_MONTHS': {
-        startEt = new Date(Date.UTC(y, m - 1 - 6, d));
+        startEt = DateFilter.monthsBefore(y, m, d, 6);
         endEt = new Date(todayDate);
         endEt.setUTCDate(endEt.getUTCDate() + 1);
         break;
@@ -161,8 +180,7 @@ export class DateFilter {
         break;
       }
       case 'thisWeek': {
-        startEt = new Date(todayDate);
-        startEt.setUTCDate(startEt.getUTCDate() - startEt.getUTCDay()); // Start of week (Sunday)
+        startEt = DateFilter.startOfWeek(todayDate);
         endEt = new Date(startEt);
         endEt.setUTCDate(endEt.getUTCDate() + 7);
         break;

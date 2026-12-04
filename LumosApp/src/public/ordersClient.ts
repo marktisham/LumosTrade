@@ -369,8 +369,14 @@ const renderStatsSection = (container: HTMLElement, orders: OrderRow[], asOf: st
     buyToCoverTotalRounded !== 0 ? `<div class="small text-muted">Buy To Cover: ${formatCurrencyNoDecimals(Math.abs(buyToCoverTotalRounded))}</div>` : ''
   ].filter(Boolean).join('\n');
 
+  // Share counts and a gain only make sense for one symbol. With several, show the net cost without them.
+  const symbolCount = new Set(orders.map(o => o.Symbol)).size;
+  const multipleSymbols = symbolCount > 1;
+
   let openQtyLine = '';
-  if (openQty > 0) {
+  if (multipleSymbols) {
+    openQtyLine = `<div class="mt-2"><div class="small text-muted">Across ${symbolCount} symbols</div></div>`;
+  } else if (openQty > 0) {
     if (costBasis > 0) {
       const breakevenPrice = costBasis / openQty;
       openQtyLine = `<div class="mt-2"><div class="small text-muted">Holding: ${numberFormatterNoDecimals.format(openQty)} @ ${formatCurrency(breakevenPrice)}</div></div>`;
@@ -382,11 +388,11 @@ const renderStatsSection = (container: HTMLElement, orders: OrderRow[], asOf: st
   }
 
   // Determine title and styling for Cost Basis/Gain card based on open qty
-  const cardTitle = openQty === 0 ? 'Total Gain' : 'Cost Basis';
+  const cardTitle = multipleSymbols ? 'Net Cost' : (openQty === 0 ? 'Total Gain' : 'Cost Basis');
   let cardValueClass = '';
   let cardValueFormatted = '';
   
-  if (openQty === 0) {
+  if (openQty === 0 && !multipleSymbols) {
     // When position is closed (openQty = 0), show total gain (inverse of cost basis)
     const totalGainRounded = -costBasisRounded;
     if (totalGainRounded < 0) {
