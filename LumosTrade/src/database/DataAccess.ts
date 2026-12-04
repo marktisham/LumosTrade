@@ -155,6 +155,10 @@ export class DataAccess extends DataAccessBase {
    * Refresh account all-time high (ATH) statistics.
    * Calculates and updates AllTimeHigh, AllTimeHighDate, DrawdownFromATH, and DrawdownPctFromATH
    * based on daily AccountHistory records.
+   *
+   * The high is measured on net gain (balance minus invested amount), so deposits, withdrawals and transfers neither
+   * create nor erase a drawdown. AllTimeHigh is the highest net gain plus today's invested amount: the highest balance
+   * restated for the money added or taken out since. DrawdownFromATH is the highest net gain minus today's.
    */
   public static async RefreshAccountATH(account: Account): Promise<void> {
     const accountId = account.AccountID;
@@ -174,11 +178,11 @@ export class DataAccess extends DataAccessBase {
       }
       const allTimeHighRangeStart = accountArr[0].AllTimeHighRangeStart;
 
-      // Build query to find max Balance from AccountHistory (daily rollup)
+      // Find the day with the highest net gain (daily rollup)
       let athQuery = `
-        SELECT Balance, PeriodEnd
+        SELECT Balance - COALESCE(InvestedAmount, 0) AS Gain, PeriodEnd
         FROM AccountHistory
-        WHERE AccountID = ? AND RollupPeriod = ?
+        WHERE AccountID = ? AND RollupPeriod = ? AND Balance IS NOT NULL
       `;
       const athParams: any[] = [accountId, RollupPeriod.Daily];
       
@@ -188,7 +192,7 @@ export class DataAccess extends DataAccessBase {
         athParams.push(this.formatDbDate(allTimeHighRangeStart));
       }
       
-      athQuery += ' ORDER BY Balance DESC LIMIT 1';
+      athQuery += ' ORDER BY Gain DESC, PeriodEnd DESC LIMIT 1';
 
       const [athRows] = await conn.query(athQuery, athParams);
       const athArr = athRows as any[];
@@ -198,14 +202,14 @@ export class DataAccess extends DataAccessBase {
         return;
       }
 
-      const allTimeHigh = athArr[0].Balance;
+      const peakGain = Number(athArr[0].Gain);
       const allTimeHighDate = athArr[0].PeriodEnd;
 
-      // Get the latest Balance from AccountHistory (daily rollup)
+      // Get the latest Balance and invested amount from AccountHistory (daily rollup)
       const [latestRows] = await conn.query(
-        `SELECT Balance
+        `SELECT Balance, InvestedAmount
          FROM AccountHistory
-         WHERE AccountID = ? AND RollupPeriod = ?
+         WHERE AccountID = ? AND RollupPeriod = ? AND Balance IS NOT NULL
          ORDER BY PeriodEnd DESC
          LIMIT 1`,
         [accountId, RollupPeriod.Daily]
@@ -217,8 +221,9 @@ export class DataAccess extends DataAccessBase {
         return;
       }
 
-      const latestBalance = latestArr[0].Balance;
-      const drawdownFromATH = allTimeHigh - latestBalance;
+      const latestBalance = Number(latestArr[0].Balance);
+      const allTimeHigh = peakGain + Number(latestArr[0].InvestedAmount ?? 0);
+      const drawdownFromATH = Math.max(0, allTimeHigh - latestBalance);
       const drawdownPctFromATH = allTimeHigh > 0 ? drawdownFromATH / allTimeHigh : 0;
 
       // Update Accounts table with calculated values
@@ -1034,6 +1039,25 @@ export class DataAccess extends DataAccessBase {
    * Return the most recent daily AccountHistory transfer on or before the provided date.
    * Returns null if no matching record is found.
    */
+  /**
+   * Return the orders created for symbol transfers in the account (adjustment orders carrying a broker
+   * transaction ID whose comment starts with `commentPrefix`), oldest first.
+   */
+  public static async GetSymbolTransferOrders(account: Account, commentPrefix: string): Promise<Order[]> {
+    const accountId = account?.AccountID;
+    if (accountId == null) {
+      throw new Error('Account.AccountID is required');
+    }
+
+    return this.withConnection(async (conn) => {
+      const [rows] = await conn.query(
+        'SELECT * FROM Orders WHERE AccountID = ? AND BrokerTransactionID IS NOT NULL AND AdjustedComment LIKE ? ORDER BY ExecutedTime, OrderID',
+        [accountId, `${commentPrefix}%`]
+      );
+      return (rows as any[]).map(row => super.mapOrderRowToOrder(row));
+    });
+  }
+
   public static async GetLastTransfer(
     account: Account,
     currentDate: Date
@@ -1063,8 +1087,9 @@ export class DataAccess extends DataAccessBase {
 
   /**
    * Return the most recent order for the account or null if none exist.
+   * When `brokerOrdersOnly` is true, orders created here (repairs, transfers, dividends) are ignored.
    */
-  public static async GetMostRecentOrder(account: Account, symbol?: string | null, beforeDate?: Date | null): Promise<Order | null> {
+  public static async GetMostRecentOrder(account: Account, symbol?: string | null, beforeDate?: Date | null, brokerOrdersOnly: boolean = false): Promise<Order | null> {
     const accountId = account?.AccountID;
     if (accountId == null) {
       throw new Error('Account.AccountID is required');
@@ -1081,6 +1106,9 @@ export class DataAccess extends DataAccessBase {
       if (beforeDate != null) {
         whereClauses.push('ExecutedTime <= ?');
         params.push(this.formatDbDate(beforeDate));
+      }
+      if (brokerOrdersOnly) {
+        whereClauses.push('BrokerOrderID IS NOT NULL');
       }
 
       const sql = `SELECT * FROM Orders WHERE ${whereClauses.join(' AND ')} ORDER BY ExecutedTime DESC, BrokerOrderID DESC, BrokerOrderStep DESC LIMIT 1`;
@@ -1437,8 +1465,8 @@ export class DataAccess extends DataAccessBase {
     return this.withConnection(async (conn) => {
       if (!quotes || quotes.length === 0) return;
 
-      await conn.query('DELETE FROM Quotes WHERE AccountID = ?', [accountId]);
-
+      // Update in place rather than replacing the account's quotes: a symbol the broker leaves out of a
+      // response keeps its last quote, so its open trade keeps a value instead of losing its gain.
       const placeholders: string[] = [];
       const params: any[] = [];
       for (const q of quotes) {
@@ -1447,7 +1475,8 @@ export class DataAccess extends DataAccessBase {
         params.push(accountId, q.Symbol, q.Price, lastUpdated);
       }
 
-      const sql = `INSERT INTO Quotes (AccountID, Symbol, Price, LastUpdated) VALUES ${placeholders.join(', ')}`;
+      const sql = `INSERT INTO Quotes (AccountID, Symbol, Price, LastUpdated) VALUES ${placeholders.join(', ')}
+        ON DUPLICATE KEY UPDATE Price = VALUES(Price), LastUpdated = VALUES(LastUpdated)`;
       await conn.query(sql, params);
     });
   }

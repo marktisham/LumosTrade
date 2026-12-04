@@ -27,9 +27,11 @@ export class AccountRollupCalculator {
   ): AccountHistory {
     
     // For aggregation totals, pull from the list of daily records within the period.
+    // A week ends on Friday, but a record dated on the weekend belongs to that week too (see RollupUtils.GetRollupPeriod).
+    const recordsEnd = rollupPeriod === RollupPeriod.Weekly ? this.addDays(periodEnd, 2) : periodEnd;
     const periodDailyRecords = dailyRecords.filter(r => {
       const recordDate = r.PeriodEnd.toISOString().substring(0, 10);
-      return recordDate >= periodStart && recordDate <= periodEnd;
+      return recordDate >= periodStart && recordDate <= recordsEnd;
     });
 
     // Create or update the history record
@@ -46,7 +48,7 @@ export class AccountRollupCalculator {
     this.calculateBalanceChange(history, previousHistory);
 
     // Find and set invested amount
-    const investedAmount = this.findInvestedAmount(periodDailyRecords, previousHistory);
+    const investedAmount = this.findInvestedAmount(rollupPeriod, currentHistory, periodDailyRecords, previousHistory);
     history.InvestedAmount = investedAmount;
 
     // Calculate net gain metrics
@@ -56,6 +58,13 @@ export class AccountRollupCalculator {
     this.calculateOrdersExecuted(history, rollupPeriod, periodDailyRecords, periodEnd, ordersExecutedToday);
 
     return history;
+  }
+
+  /** Add days to a YYYY-MM-DD date. */
+  private static addDays(date: string, days: number): string {
+    const d = new Date(date + 'T00:00:00.000Z');
+    d.setUTCDate(d.getUTCDate() + days);
+    return d.toISOString().substring(0, 10);
   }
 
   /**
@@ -139,14 +148,35 @@ export class AccountRollupCalculator {
    * Calculate invested amount by taking the previous period's invested amount and adding
    * all transfers from the current period. Uses previousHistory (not daily records) to avoid
    * double-counting transfers that are already included in daily InvestedAmount values.
+   *
+   * With no previous period, or one without an invested amount, this is the account's first record:
+   * - daily: a starting invested amount already on the record is kept, so a recalculation does not erase it
+   * - weekly/monthly: the invested amount of the period's latest daily record, which already includes its transfers
+   * Otherwise the period's transfers are the initial investment, or the amount stays unknown.
    */
   private static findInvestedAmount(
-    periodDailyRecords: AccountHistory[], 
+    rollupPeriod: RollupPeriod,
+    currentHistory: AccountHistory | null,
+    periodDailyRecords: AccountHistory[],
     previousHistory: AccountHistory | null
   ): number | null {
-    let investedAmount = previousHistory?.InvestedAmount ?? null;
     const totalTransfers = periodDailyRecords.reduce((sum, r) => sum + (r.TransferAmount ?? 0), 0);
-    
+
+    if (previousHistory?.InvestedAmount == null) {
+      if (rollupPeriod === RollupPeriod.Daily) {
+        if (totalTransfers === 0 && currentHistory?.InvestedAmount != null) {
+          return currentHistory.InvestedAmount;
+        }
+      } else {
+        const latestDaily = [...periodDailyRecords].reverse().find(r => r.InvestedAmount != null);
+        if (latestDaily) {
+          return latestDaily.InvestedAmount;
+        }
+      }
+    }
+
+    let investedAmount = previousHistory?.InvestedAmount ?? null;
+
     if (totalTransfers !== 0) {
       // If we have transfers but no previous invested amount, this is the initial investment
       if (investedAmount == null) {
@@ -220,7 +250,9 @@ export class AccountRollupCalculator {
     const periodGroups = new Map<string, AccountHistory[]>();
     
     for (const daily of dailyRecords) {
-      const dailyDate = daily.PeriodEnd;
+      // PeriodEnd is a calendar date stored at UTC midnight, which is the previous evening in Eastern time.
+      // GetRollupPeriod works in Eastern time, so pass noon UTC to keep the same calendar day.
+      const dailyDate = new Date(daily.PeriodEnd.toISOString().substring(0, 10) + 'T12:00:00Z');
       const [, periodEnd] = RollupUtils.GetRollupPeriod(rollupPeriod, dailyDate);
       
       if (!periodGroups.has(periodEnd)) {
@@ -261,15 +293,13 @@ export class AccountRollupCalculator {
       periodEnd
     );
 
-    // If we have a current, check for a previous
-    let previousHistory: AccountHistory | null = null;
-    if(currentHistory != null) {
-      previousHistory = await DataAccess.GetAccountHistoryForPeriodPrior(
-        accountId,
-        rollupPeriod,
-        periodEnd
-      );
-    }
+    // The previous period carries the invested amount forward. Load it even when this period's record is new,
+    // otherwise a new period would start over from its daily records.
+    const previousHistory = await DataAccess.GetAccountHistoryForPeriodPrior(
+      accountId,
+      rollupPeriod,
+      periodEnd
+    );
 
     // Calculate values using the most recent daily record's balance
     const currentBalance = mostRecentDaily.Balance ?? 0;

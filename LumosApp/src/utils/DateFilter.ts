@@ -18,6 +18,26 @@ export class DateFilter {
            value === 'lastYear';
   }
 
+  /**
+   * Monday of the week containing the given date (a UTC-midnight date holder), so weeks match the weekly
+   * account rollups. A Sunday belongs to the week that started six days earlier.
+   */
+  static startOfWeek(date: Date): Date {
+    const start = new Date(date);
+    const day = start.getUTCDay(); // 0 Sun .. 6 Sat
+    start.setUTCDate(start.getUTCDate() - (day === 0 ? 6 : day - 1));
+    return start;
+  }
+
+  /**
+   * The same day the given number of months earlier (month is 1-12), as a UTC-midnight date holder. The day is
+   * capped at the end of a shorter month: six months before Aug 31 is Feb 28 (or 29), not Mar 3.
+   */
+  static monthsBefore(year: number, month: number, day: number, months: number): Date {
+    const lastDayOfTargetMonth = new Date(Date.UTC(year, month - 1 - months + 1, 0)).getUTCDate();
+    return new Date(Date.UTC(year, month - 1 - months, Math.min(day, lastDayOfTargetMonth)));
+  }
+
   static isValidSpecificDate(value: string): boolean {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
     const d = new Date(value);
@@ -55,8 +75,7 @@ export class DateFilter {
         break;
       }
       case 'THIS_WEEK': {
-        startEt = new Date(todayDate);
-        startEt.setUTCDate(startEt.getUTCDate() - startEt.getUTCDay());
+        startEt = DateFilter.startOfWeek(todayDate);
         endEt = new Date(startEt);
         endEt.setUTCDate(endEt.getUTCDate() + 7);
         break;
@@ -100,7 +119,7 @@ export class DateFilter {
         break;
       }
       case 'LAST_6_MONTHS': {
-        startEt = new Date(Date.UTC(y, m - 1 - 6, d));
+        startEt = DateFilter.monthsBefore(y, m, d, 6);
         endEt = new Date(todayDate);
         endEt.setUTCDate(endEt.getUTCDate() + 1);
         break;
@@ -161,8 +180,7 @@ export class DateFilter {
         break;
       }
       case 'thisWeek': {
-        startEt = new Date(todayDate);
-        startEt.setUTCDate(startEt.getUTCDate() - startEt.getUTCDay()); // Start of week (Sunday)
+        startEt = DateFilter.startOfWeek(todayDate);
         endEt = new Date(startEt);
         endEt.setUTCDate(endEt.getUTCDate() + 7);
         break;
@@ -247,6 +265,41 @@ export class DateFilter {
    * Supports values like 'TODAY', 'PRIOR_MONTH', 'LAST_15_DAYS', 'YTD', etc.
    * Returns an empty string for 'ALL' or invalid values.
    */
+  /**
+   * Return the milestone ID from a 'MILESTONE:<id>' date range value, or null if it is not one.
+   */
+  static parseMilestoneId(rangeValue: string | null | undefined): number | null {
+    if (!rangeValue || !rangeValue.startsWith('MILESTONE:')) {
+      return null;
+    }
+    const id = parseInt(rangeValue.substring('MILESTONE:'.length), 10);
+    return isNaN(id) ? null : id;
+  }
+
+  /**
+   * Convert a milestone's day range into UTC boundaries using ET day semantics.
+   * The end is exclusive (start of the day after DayEnd). An open-ended milestone runs through today.
+   */
+  static getMilestoneDateRange(dayStart: Date, dayEnd: Date | null | undefined): { start: Date; end: Date } {
+    const fmt = (date: Date) => date.toISOString().split('T')[0];
+    const lastDay = dayEnd ? new Date(dayEnd) : new Date(DateUtils.GetEasternToday() + 'T00:00:00Z');
+    const endExclusive = new Date(Date.UTC(lastDay.getUTCFullYear(), lastDay.getUTCMonth(), lastDay.getUTCDate() + 1));
+    return {
+      start: DateUtils.GetEasternStartOfDayUTC(fmt(new Date(dayStart))),
+      end: DateUtils.GetEasternStartOfDayUTC(fmt(endExclusive))
+    };
+  }
+
+  /**
+   * SQL condition fragment for an already-resolved UTC range (end exclusive).
+   */
+  static getSqlConditionForRange(columnName: string, range: { start: Date; end: Date }, tableAlias: string = ''): string {
+    const alias = tableAlias ? `${tableAlias}.` : '';
+    const startIso = range.start.toISOString().slice(0, 19).replace('T', ' ');
+    const endIso = range.end.toISOString().slice(0, 19).replace('T', ' ');
+    return `${alias}${columnName} >= '${startIso}' AND ${alias}${columnName} < '${endIso}'`;
+  }
+
   static getSqlConditionForDateRange(columnName: string, rangeValue: string, tableAlias: string = ''): string {
     const alias = tableAlias ? `${tableAlias}.` : '';
     const range = this.getDateRangeFromString(rangeValue);

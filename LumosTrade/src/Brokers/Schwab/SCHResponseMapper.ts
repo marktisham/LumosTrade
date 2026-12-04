@@ -8,7 +8,7 @@ import { Position } from '../../interfaces/Position';
 import { RoundUtil } from '../../utils/RoundUtil';
 import { DateUtils } from '../../utils/DateUtils';
 import { Instrument } from '../../interfaces/Instrument';
-import { DataAccess } from '../../database/DataAccess';
+import { ErrorHelper } from '../../utils/ErrorHelper';
 
 //
 // Response mapper for Charles Schwab API responses.
@@ -470,7 +470,14 @@ export class SCHResponseMapper {
       const rawType = (t.type ?? '').toString().trim();
       let mappedType: TransactionType | null = null;
 
-      if (rawType === 'DIVIDEND_OR_INTEREST' || rawType === 'RECEIVE_AND_DELIVER') {
+      if (rawType === 'RECEIVE_AND_DELIVER') {
+        // Securities moved in or out without a trade: an in-kind transfer between brokers or accounts, or a
+        // corporate action such as a split, merger or spin-off. These can't be told apart reliably, so nothing is
+        // recorded automatically; the position repair brings the share count in line as a buy or sell. Report it
+        // so a transfer can be recorded as one, otherwise its value shows as a gain or loss.
+        SCHResponseMapper.reportReceiveAndDeliver(t);
+        continue;
+      } else if (rawType === 'DIVIDEND_OR_INTEREST') {
         mappedType = TransactionType.Dividend;
       } else if (
         rawType === 'CASH_DISBURSEMENT' ||
@@ -539,17 +546,6 @@ export class SCHResponseMapper {
         amount
       );
 
-      // For dividend transactions, look up symbol from Instruments table if not found
-      if (mappedType === TransactionType.Dividend && !tx.Symbol && tx.Description) {
-        const resolvedSymbol = await SCHResponseMapper.resolveTransactionSymbol(tx);
-        if (!resolvedSymbol) {
-          // Skip this dividend transaction if symbol cannot be resolved
-          continue;
-        }
-        // Update the constructed transaction with the resolved symbol
-        tx.Symbol = resolvedSymbol;
-      }
-
       // Apply filtering rules similar to E*TRADE
       if (!SCHResponseMapper.shouldIncludeTransaction(tx)) {
         continue;
@@ -562,38 +558,18 @@ export class SCHResponseMapper {
   }
 
   /**
-   * Resolve a symbol for a dividend transaction by looking it up in the Instruments table.
-   * Returns the resolved symbol or null if not found.
-   * 
-   * @param tx - The Transaction object containing Description and optional Symbol
+   * Log a Schwab RECEIVE_AND_DELIVER activity as an error, with the securities it moved.
    */
-  private static async resolveTransactionSymbol(tx: Transaction): Promise<string | null> {
-    try {
-      const description = tx.Description ?? '';
-      const payloadSymbol = tx.Symbol ?? null;
-
-      // Build search criteria: include payloadSymbol if it's non-empty, otherwise null
-      const symbolToSearch = (payloadSymbol && payloadSymbol.length > 0) ? payloadSymbol : null;
-      const instruments = await DataAccess.FindInstrument(new Instrument(symbolToSearch, null, description));
-      
-      if (instruments && instruments.length > 0) {
-        // Use the symbol from the first matching instrument
-        const resolvedSymbol = instruments[0].Symbol;
-        if (resolvedSymbol) {
-          return resolvedSymbol;
-        }
-      }
-      
-      // No match found - log error with instructions for admin
-      console.error(
-        `Failed to resolve symbol for dividend transaction (Payload symbol: ${payloadSymbol ?? 'null'}):\n${description}\n` +
-        `ACTION REQUIRED: An admin must insert a mapping row into the Instruments table!`
-      );
-      return null;
-    } catch (err) {
-      console.error(`Error resolving symbol from description "${tx.Description}":`, err);
-      return null;
-    }
+  private static reportReceiveAndDeliver(t: any): void {
+    const items = (Array.isArray(t.transferItems) ? t.transferItems : [])
+      .filter((item: any) => item?.instrument && item.instrument.assetType !== 'CURRENCY')
+      .map((item: any) => `${item.amount ?? '?'} ${item.instrument.symbol ?? item.instrument.description ?? '?'}`);
+    ErrorHelper.LogErrorForGCP(
+      new Error(`Schwab securities moved without a trade (RECEIVE_AND_DELIVER) on ${t.time ?? t.tradeDate ?? 'unknown date'}: ` +
+        `${items.join(', ') || 'no securities listed'}. ${t.description ?? ''} (activity ${t.activityId ?? '?'}). ` +
+        `Not recorded automatically. If this was a transfer, record it so its value isn't counted as a gain or loss.`),
+      'Schwab transaction import'
+    );
   }
 
   /**
@@ -612,13 +588,13 @@ export class SCHResponseMapper {
         return false;
       }
     } else if (tx.Type === TransactionType.Dividend) {
-      // The system expects reinvested dividends to be negative amounts (e.g. buying shares)
-      // Schwab only returns one dividend amount (which we set to negative), so this theoretically
-      // should not fire, but add a safety just in case.
-      if ((tx.Amount ?? 0) >= 0) {
-        console.log("Skipping schwab dividend transaction with non-negative amount:", tx);
-        return false;
-      }
+      // Schwab only reports the cash dividend, not the shares bought when it is reinvested, and it reinvests
+      // a day or more after paying the cash. Booking the cash as a share purchase at an estimated price made
+      // the position repair sell those shares back before Schwab credited them and buy them again later,
+      // realizing gains that never happened, and turned dividends paid as cash (no shares held) into trades.
+      // The position repair adds the reinvested shares at the market price once Schwab reports them.
+      console.log(`Skipping Schwab dividend; reinvested shares are added when the position is repaired. Symbol: ${tx.Symbol}, Amount: ${tx.Amount}, Date: ${tx.TransactionDate?.toISOString()}`);
+      return false;
     }
 
     return true;

@@ -17,6 +17,40 @@ export type PlaceOrderResponse = {
   LastUpdated: string | null;
 };
 
+/**
+ * Cancel a placed order with its broker. Throws if it can't be cancelled, so the caller doesn't go on to change
+ * or forget an order that is still live.
+ */
+async function cancelBrokerOrder(existingOrder: { AccountID: number; BrokerOrderID?: number | null; Symbol: string; Action: any; Quantity: number; Price: number; OrderAmount: number; Status?: OrderStatus | null }): Promise<void> {
+  const client = await BrokerManager.MapAccountToBroker(existingOrder.AccountID);
+  if (!client) {
+    throw new Error(`No broker client for account ${existingOrder.AccountID}`);
+  }
+  const account = await DataAccess.GetAccount(existingOrder.AccountID);
+  if (!account) {
+    throw new Error(`Account ${existingOrder.AccountID} not found`);
+  }
+  const orderToCancel = new Order(
+    existingOrder.BrokerOrderID!,
+    null,
+    existingOrder.Symbol,
+    new Date(),
+    existingOrder.Action,
+    existingOrder.Quantity,
+    existingOrder.Price,
+    existingOrder.OrderAmount,
+    0,
+    existingOrder.Status ?? null
+  );
+  const cancelled = await client.CancelOrder(account, orderToCancel);
+  if (!cancelled) {
+    throw new Error(`The broker did not accept the cancel for order ${existingOrder.BrokerOrderID}`);
+  }
+}
+
+/** Broker statuses of an order that is still live, at least in part. */
+const isLiveAtBroker = (status?: OrderStatus | null) => status === OrderStatus.OPEN || status === OrderStatus.INDIVIDUAL_FILLS;
+
 export default async function placeOrdersRequest(req: Request, res: Response) {
   try {
     // Handle GET requests for listing all place orders
@@ -197,34 +231,26 @@ export default async function placeOrdersRequest(req: Request, res: Response) {
         return;
       }
 
-      // If the client requested, cancel existing open broker orders first
+      // An order that is live at the broker must be cancelled before it changes; otherwise the broker keeps the
+      // old order while we show the new one, and the new one would be placed once the old one is gone.
       const cancelExisting = !!req.body && (req.body.cancelExisting === true || req.body.cancelExisting === 'true');
-      if (cancelExisting && existingOrder && existingOrder.Status === OrderStatus.OPEN && existingOrder.BrokerOrderID) {
+      let status = existingOrder.Status ?? null;
+      if (existingOrder.BrokerOrderID && isLiveAtBroker(existingOrder.Status)) {
+        if (!cancelExisting) {
+          res.status(409).json({ error: 'This order is open with the broker. Confirm cancelling it to save changes.' });
+          return;
+        }
         try {
-          const client = await BrokerManager.MapAccountToBroker(existingOrder.AccountID);
-          if (client) {
-            const account = await DataAccess.GetAccount(existingOrder.AccountID);
-            if (account) {
-              const orderToCancel = new Order(
-                existingOrder.BrokerOrderID,
-                null,
-                existingOrder.Symbol,
-                new Date(),
-                existingOrder.Action,
-                existingOrder.Quantity,
-                existingOrder.Price,
-                existingOrder.OrderAmount,
-                0,
-                existingOrder.Status
-              );
-
-              await client.CancelOrder(account, orderToCancel);
-              console.log(`Cancelled OPEN order with BrokerOrderID=${existingOrder.BrokerOrderID} before modifying`);
-            }
-          }
+          await cancelBrokerOrder(existingOrder);
+          console.log(`Requested cancel of order with BrokerOrderID=${existingOrder.BrokerOrderID} before modifying`);
         } catch (err) {
           ErrorHelper.LogErrorForGCP(err, 'Failed to cancel order before modifying');
+          const message = err instanceof Error ? err.message : String(err);
+          res.status(502).json({ error: `Could not cancel the open order with the broker, so nothing was changed: ${message}` });
+          return;
         }
+        // Not placed again until the broker confirms the cancel (see PlaceOrderHelper.AllowReprocess)
+        status = OrderStatus.CANCEL_REQUESTED;
       }
 
       // Update the order with new values
@@ -234,7 +260,7 @@ export default async function placeOrdersRequest(req: Request, res: Response) {
         existingOrder.Action,
         Number(price),
         Number(quantity),
-        existingOrder.Status,
+        status,
         existingOrder.BrokerOrderID,
         orderId,
         new Date()
@@ -293,32 +319,17 @@ export default async function placeOrdersRequest(req: Request, res: Response) {
       const orders = await AppDataAccess.GetPlaceOrders('Symbol', 'asc');
       const existingOrder = orders.find(o => o.PlaceOrderID === orderId);
       
-      if (existingOrder && existingOrder.Status === OrderStatus.OPEN && existingOrder.BrokerOrderID) {
+      // Cancel a live broker order first. If that fails, keep the row: deleting it would leave a live order
+      // that nothing tracks.
+      if (existingOrder && existingOrder.BrokerOrderID && isLiveAtBroker(existingOrder.Status)) {
         try {
-          const client = await BrokerManager.MapAccountToBroker(existingOrder.AccountID);
-          if (client) {
-            const account = await DataAccess.GetAccount(existingOrder.AccountID);
-            if (account) {
-              // Create Order object for CancelOrder call
-              const orderToCancel = new Order(
-                existingOrder.BrokerOrderID,
-                null,
-                existingOrder.Symbol,
-                new Date(),
-                existingOrder.Action,
-                existingOrder.Quantity,
-                existingOrder.Price,
-                existingOrder.OrderAmount,
-                0,
-                existingOrder.Status
-              );
-              
-              await client.CancelOrder(account, orderToCancel);
-              console.log(`Cancelled OPEN order with BrokerOrderID=${existingOrder.BrokerOrderID} before deletion`);
-            }
-          }
+          await cancelBrokerOrder(existingOrder);
+          console.log(`Requested cancel of order with BrokerOrderID=${existingOrder.BrokerOrderID} before deletion`);
         } catch (err) {
           ErrorHelper.LogErrorForGCP(err, 'Failed to cancel order before deletion');
+          const message = err instanceof Error ? err.message : String(err);
+          res.status(502).json({ error: `Could not cancel the open order with the broker, so it was not deleted: ${message}` });
+          return;
         }
       }
 

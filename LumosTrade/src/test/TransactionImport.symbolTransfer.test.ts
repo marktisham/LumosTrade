@@ -4,6 +4,7 @@ import { Order } from '../interfaces/Order';
 import { Quote } from '../interfaces/Quote';
 import { OrderActionBuy, OrderActionSell } from '../interfaces/OrderAction';
 import { Transaction, TransactionType } from '../interfaces/Transaction';
+import { AccountImport } from '../processor/Account/AccountImport';
 
 const SPY_SYMBOL = 'SPY';
 const TRANSFER_DATE = new Date('2026-11-30T15:17:43Z');
@@ -25,8 +26,10 @@ describe('TransactionImport.processSymbolTransfer', () => {
   let quoteSpy: jest.SpyInstance;
   let historySpy: jest.SpyInstance;
   let latestOrderSpy: jest.SpyInstance;
+  let accountTransferSpy: jest.SpyInstance;
 
   beforeEach(() => {
+    accountTransferSpy = jest.spyOn(AccountImport, 'AddAccountTransfer').mockResolvedValue(true);
     insertSpy = jest.spyOn(DataAccess, 'OrderInsert').mockResolvedValue();
     otherSideSpy = jest.spyOn(DataAccess, 'GetMatchingTransferOrder').mockResolvedValue(null);
     quoteSpy = jest.spyOn(DataAccess, 'GetLatestQuoteForSymbol').mockResolvedValue(null);
@@ -106,6 +109,34 @@ describe('TransactionImport.processSymbolTransfer', () => {
   it('should skip the transfer when no price can be found', async () => {
     expect(await processSymbolTransfer(mockAccount(3, 'Source'), transferTx(-153.032))).toBe(false);
     expect(insertSpy).not.toHaveBeenCalled();
+    expect(accountTransferSpy).not.toHaveBeenCalled();
+  });
+
+  it('should record shares leaving the account as a transfer out in account history', async () => {
+    quoteSpy.mockResolvedValue(new Quote(0, 3, SPY_SYMBOL, 700, new Date('2026-11-30T20:00:00Z')));
+
+    await processSymbolTransfer(mockAccount(3, 'Source'), transferTx(-150));
+
+    expect(accountTransferSpy).toHaveBeenCalledTimes(1);
+    const historyTx: Transaction = accountTransferSpy.mock.calls[0][1];
+    expect(historyTx.Type).toBe(TransactionType.Transfer);
+    expect(historyTx.Amount).toBe(-105000);
+    expect(historyTx.BrokerTransactionID).toBe(1001);
+    expect(historyTx.TransactionDate).toBe(TRANSFER_DATE);
+    expect(historyTx.Description).toContain('150 SPY transferred out at $700');
+  });
+
+  it('should record shares coming into the account as a transfer in, before inserting the order', async () => {
+    otherSideSpy.mockResolvedValue(order(new OrderActionSell(), 150, 700, '2026-11-30T15:17:43Z'));
+    const calls: string[] = [];
+    accountTransferSpy.mockImplementation(async () => { calls.push('history'); return true; });
+    insertSpy.mockImplementation(async () => { calls.push('order'); });
+
+    await processSymbolTransfer(mockAccount(1, 'Destination'), transferTx(150));
+
+    expect(accountTransferSpy.mock.calls[0][1].Amount).toBe(105000);
+    // The order marks the transaction as processed, so the history entry has to be written first.
+    expect(calls).toEqual(['history', 'order']);
   });
 
 });

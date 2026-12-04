@@ -25,6 +25,8 @@ export { QuoteImport } from './processor/Order/QuoteImport';
 export { TransactionImport } from './processor/Order/TransactionImport';
 export { TradeRollup } from './processor/Trade/TradeRollup';
 export { TradeHistoryRebuild } from './processor/repair/TradeHistoryRebuild';
+export { SymbolTransferHistoryBackfill } from './processor/repair/SymbolTransferHistoryBackfill';
+export type { SymbolTransferBackfillReport, SymbolTransferBackfillEntry } from './processor/repair/SymbolTransferHistoryBackfill';
 export type { TradeRebuildReport, TradeRebuildChange, TradeRebuildSkip } from './processor/repair/TradeHistoryRebuild';
 export { Conductor, ConductorError } from './processor/Conductor';
 export { BrokerManager } from './processor/BrokerManager';

@@ -99,6 +99,36 @@ export class DataAccessBase {
   }
 
   /**
+   * Run fn while holding a MySQL named lock, so it never runs twice at once, even on different app instances.
+   * The lock is scoped to the current database and is released when fn finishes, or by MySQL if the connection drops.
+   * Waits up to waitSeconds for the lock; returns { acquired: false } without running fn if it isn't free by then.
+   */
+  public static async WithNamedLock<T>(
+    name: string,
+    waitSeconds: number,
+    fn: () => Promise<T>
+  ): Promise<{ acquired: true; result: T } | { acquired: false }> {
+    const conn = await this.getConnection();
+    try {
+      const [rows] = await conn.query(
+        `SELECT GET_LOCK(LEFT(CONCAT(IFNULL(DATABASE(), ''), '.', ?), 64), ?) AS acquired`,
+        [name, waitSeconds]
+      );
+      if (Number((rows as any[])[0]?.acquired) !== 1) {
+        return { acquired: false };
+      }
+      try {
+        return { acquired: true, result: await fn() };
+      } finally {
+        await conn.query(`SELECT RELEASE_LOCK(LEFT(CONCAT(IFNULL(DATABASE(), ''), '.', ?), 64))`, [name])
+          .catch(err => console.error(`Failed to release lock ${name}:`, err));
+      }
+    } finally {
+      await this.releaseConnection(conn);
+    }
+  }
+
+  /**
    * Converts MySQL bit(1) fields to boolean.
    * MySQL bit fields may be returned as Buffer, number, or boolean depending on driver configuration.
    */

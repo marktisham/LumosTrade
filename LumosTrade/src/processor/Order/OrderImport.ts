@@ -22,11 +22,14 @@ export class OrderImport {
     }
     const maxImportMs = maxImportDays * 24 * 60 * 60 * 1000;
     let fromDateUTC: Date = new Date(Date.now() - maxImportMs);  
+    // Start from the most recent broker order. Orders created here (repairs, transfers, dividends) are dated
+    // when they are created or by their transaction, which can be later than a broker order not yet imported.
     const mostRecentOrder = await DataAccess.GetMostRecentOrder(account);
+    const mostRecentBrokerOrder = mostRecentOrder ? await DataAccess.GetMostRecentOrder(account, null, null, true) : null;
     let firstImport: boolean = false;
-    if (mostRecentOrder) {
-      fromDateUTC = mostRecentOrder.ExecutedTime;
-    } else {
+    if (mostRecentBrokerOrder) {
+      fromDateUTC = mostRecentBrokerOrder.ExecutedTime;
+    } else if (!mostRecentOrder) {
       firstImport = true;
     }
 

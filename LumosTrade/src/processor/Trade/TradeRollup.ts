@@ -32,6 +32,13 @@ export class TradeRollup {
         throw new Error('Trade.TradeID is required for trade rollup processing');
       }
 
+      // An open trade without a quote has no gain. Recording it as zero would show a loss of the whole gain
+      // in this period and a matching gain in the next, so leave the period without a record instead.
+      if (!trade.Closed && trade.TotalGain == null) {
+        console.warn(`Skipping trade rollup for open trade ${trade.TradeID} (${trade.Symbol}) in account ${account.Name} (${accountId}): no current price.`);
+        continue;
+      }
+
       // Process each rollup period
       for (const period of [RollupPeriod.Daily, RollupPeriod.Weekly, RollupPeriod.Monthly]) {
         const cache = periodCache.get(period)!;

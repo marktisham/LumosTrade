@@ -1,3 +1,5 @@
+import { DateUtils } from '../utils/DateUtils';
+
 export enum OptionExpiryType {
   DAILY = 'DAILY',          // next trading day (note: etrade returns WEEKLY for daily expires currently)
   WEEKLY = 'WEEKLY',        // daily or weekly in etrade
@@ -20,12 +22,12 @@ export class OptionExpirationDate {
   }
 
   /**
-   * Helper to convert to a JavaScript Date representing midnight in America/New_York for this date.
-   * For simplicity we assume Eastern Time is always UTC-5 (i.e., ignore DST) so midnight ET maps to 05:00 UTC.
+   * Helper to convert to a JavaScript Date representing midnight in America/New_York for this date
+   * (04:00 UTC in daylight time, 05:00 UTC in standard time).
    */
   public toDate(): Date {
-    // Midnight in Eastern (UTC-5) corresponds to 05:00 UTC
-    return new Date(Date.UTC(this.year, this.month - 1, this.day, 5, 0, 0));
+    const dateString = `${this.year}-${String(this.month).padStart(2, '0')}-${String(this.day).padStart(2, '0')}`;
+    return DateUtils.GetEasternStartOfDayUTC(dateString);
   }
 
   /**

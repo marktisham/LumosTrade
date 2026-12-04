@@ -405,7 +405,8 @@ const initializeOrUpdateChart = (trades: TradeRow[], groupBy: 'symbol' | 'symbol
       const timestamp = new Date(tradeTime).getTime();
       const totalGain = row.TotalGain ?? 0;
       const totalGainAbs = Math.abs(totalGain);
-      const cost = Number(row.CurrentCost ?? 0);
+      // A closed trade has no current cost; plot it at the most it had in at once, not at 0.
+      const cost = Number((row.Closed ? row.LargestRisk : row.CurrentCost) ?? 0);
       const color = totalGain < 0 ? '#ff4d4f' : '#00c853';
       const symbol = row.Symbol || 'Unknown';
 
@@ -417,7 +418,8 @@ const initializeOrUpdateChart = (trades: TradeRow[], groupBy: 'symbol' | 'symbol
         marker: { fillOpacity: 0.6 },
         accountName: row.AccountName || '',
         totalGain: totalGain,
-        totalGainPct: row.TotalGainPct ?? null
+        totalGainPct: row.TotalGainPct ?? null,
+        closed: row.Closed
       };
 
       if (!seriesMap.has(symbol)) seriesMap.set(symbol, []);
@@ -445,6 +447,8 @@ const initializeOrUpdateChart = (trades: TradeRow[], groupBy: 'symbol' | 'symbol
     }
 
     const chartOptions: any = {
+      // Trade times are UTC instants; show them in market time rather than Highcharts' UTC default
+      time: { timezone: 'America/New_York' },
       chart: {
         type: 'bubble',
         backgroundColor: 'transparent',
@@ -471,7 +475,7 @@ const initializeOrUpdateChart = (trades: TradeRow[], groupBy: 'symbol' | 'symbol
         }
       },
       yAxis: {
-        title: { text: 'Trade Cost' },
+        title: { text: 'Trade Cost (largest, for closed trades)' },
         labels: {
           style: { color: '#c8c8c8' },
           formatter: function(this: any): string {
@@ -511,7 +515,7 @@ const totalGainFormatted = formatCurrency(totalGain);
           html += '<tr><th>Date:</th><td>' + date + '</td></tr>' +
                  '<tr><th>Gain:</th><td style="text-align: right">' + totalGainFormatted + '</td></tr>' +
                  '<tr><th>Gain Pct:</th><td style="text-align: right">' + totalGainPctFormatted + '</td></tr>' +
-                 '<tr><th>Cost:</th><td style="text-align: right">' + costFormatted + '</td></tr>';
+                 '<tr><th>' + (this.point && this.point.closed ? 'Largest Cost:' : 'Cost:') + '</th><td style="text-align: right">' + costFormatted + '</td></tr>';
           return html;
         },
         footerFormat: '</table>',
@@ -936,8 +940,10 @@ const renderStatsSection = (container: HTMLElement, trades: TradeRow[], asOf: st
   
   // Calculate stats
   const totalTrades = trades.length;
-  const winningTrades = trades.filter(t => t.WinningTrade === true).length;
-  const losingTrades = trades.filter(t => t.WinningTrade === false).length;
+  // Win rate only counts closed trades; an open trade's outcome isn't known yet.
+  const closedTrades = trades.filter(t => t.Closed);
+  const winningTrades = closedTrades.filter(t => t.WinningTrade === true).length;
+  const losingTrades = closedTrades.filter(t => t.WinningTrade === false).length;
   const knownOutcomes = winningTrades + losingTrades;
   const winningPercent = knownOutcomes > 0 ? (winningTrades / knownOutcomes * 100).toFixed(1) : '—';
   
@@ -1938,7 +1944,7 @@ const renderTradesTable = (
             
             if (isDifferent) {
               if (
-                row.OpenQuantity > 0 &&
+                row.OpenQuantity !== 0 && // negative for short trades
                 row.BreakEvenPrice !== null &&
                 row.BreakEvenPrice !== undefined &&
                 row.BreakEvenPrice !== 0
@@ -2557,7 +2563,10 @@ const initializeTradesTable = (mountPoint: HTMLElement) => {
     }
   };
 
+  // Each load gets a number; a response is shown only if no newer load started meanwhile.
+  let loadSequence = 0;
   const load = async (sortOverride?: SortState) => {
+    const sequence = ++loadSequence;
     const sortToUse = sortOverride ?? state.sort ?? DEFAULT_SORT;
     state.sort = sortToUse;
     let loadingTimer: number | null = window.setTimeout(() => setLoadingState(mountPoint), 250);
@@ -2574,6 +2583,7 @@ const initializeTradesTable = (mountPoint: HTMLElement) => {
         state.closedState,
         state.groupBy
       );
+      if (sequence !== loadSequence) { if (loadingTimer) clearTimeout(loadingTimer); return; }
       
       if (loadingTimer) { clearTimeout(loadingTimer); loadingTimer = null; }
       state.trades = data.trades;
@@ -2636,6 +2646,7 @@ const initializeTradesTable = (mountPoint: HTMLElement) => {
       
       setTimeout(() => initDateRangeDropdown(), 0);
     } catch (error) {
+      if (sequence !== loadSequence) { if (loadingTimer) clearTimeout(loadingTimer); return; }
       if (loadingTimer) { clearTimeout(loadingTimer); loadingTimer = null; }
       console.error('[tradesClient] Failed to render trades table', error);
       renderError(mountPoint, 'Unable to load trades right now. Please try again later.');

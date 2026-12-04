@@ -14,18 +14,27 @@ import { MilestoneFilter } from './MilestoneFilter';
 import { TradeHistoryFilter } from './TradeHistoryFilter';
 import { ExpectedMovesFilter } from './ExpectedMovesFilter';
 
+/** See AppDataAccess.GetCombinedAllTimeHigh. */
+export type CombinedAllTimeHigh = {
+  AllTimeHigh: number;
+  /** The day of the highest combined net gain (YYYY-MM-DD). */
+  PeriodEnd: string;
+  Drawdown: number;
+  DrawdownPct: number | null;
+};
+
 export type ExpectedMoveRow = {
   Symbol: string;
   ExpiryType: string;
   ExpiryDate: string;
   CurrentPrice?: number | null;
-  IV: number;
-  ClosingPrice: number;
-  Delta: number;
-  OneSigmaHigh: number;
-  OneSigmaLow: number;
-  TwoSigmaHigh: number;
-  TwoSigmaLow: number;
+  IV: number | null;
+  ClosingPrice: number | null;
+  Delta: number | null;
+  OneSigmaHigh: number | null;
+  OneSigmaLow: number | null;
+  TwoSigmaHigh: number | null;
+  TwoSigmaLow: number | null;
   LastUpdated: string;
   QuoteLastUpdated?: Date | null;
 };
@@ -132,28 +141,15 @@ export class AppDataAccess extends DataAccessBase {
   public static async GetTrades(filter: TradeFilter): Promise<Trade[]> {
     return this.withConnection(async (conn) => {
       if ((filter as any).groupBy === 'symbolGroup') {
-        // Get WHERE clause but exclude symbol filtering (we'll handle it in HAVING)
-        const filterCopy = Object.assign(Object.create(Object.getPrototypeOf(filter)), filter);
-        const symbolsToFilter = filterCopy.symbols;
-        const symbolToFilter = filterCopy.symbol;
-        filterCopy.symbols = null;
-        filterCopy.symbol = null;
-        const whereClause : string = filterCopy.getWhereClause('t');
+        // Symbol filters apply to the underlying trade symbols (before grouping), so filtering by a
+        // member symbol or by a rollup group's members works in group mode.
+        const whereClause : string = filter.getWhereClause('t');
         
         let orderByClause: string = filter.getOrderByClause('t', true);
         if (filter.sortColumn === 'BrokerID') {
           orderByClause = `b.Name ${filter.sortDirection.toUpperCase()}, a.Name ${filter.sortDirection.toUpperCase()}`;
         } else if (filter.sortColumn === 'AccountID') {
           orderByClause = `a.Name ${filter.sortDirection.toUpperCase()}`;
-        }
-        
-        // Build HAVING clause for symbol group filtering
-        let havingClause = '';
-        if (symbolsToFilter && symbolsToFilter.length > 0) {
-          const quotedSymbols = symbolsToFilter.map((s: string) => `'${s}'`).join(',');
-          havingClause = `HAVING Symbol IN (${quotedSymbols})`;
-        } else if (symbolToFilter) {
-          havingClause = `HAVING Symbol = '${symbolToFilter}'`;
         }
         
         const query = `
@@ -163,7 +159,8 @@ export class AppDataAccess extends DataAccessBase {
             a.BrokerID,
             COALESCE(sg.Name, t.Symbol) AS Symbol,
             t.LongTrade,
-            CASE WHEN SUM(CASE WHEN t.TotalGain IS NOT NULL THEN t.TotalGain ELSE 0 END) > 0 THEN 1 ELSE 0 END AS WinningTrade,
+            -- Same rule as a single trade: a gain of zero or more counts as a win
+            CASE WHEN SUM(CASE WHEN t.TotalGain IS NOT NULL THEN t.TotalGain ELSE 0 END) >= 0 THEN 1 ELSE 0 END AS WinningTrade,
             MIN(t.OpenDate) AS OpenDate,
             MAX(t.CloseDate) AS CloseDate,
             MAX(t.DurationMS) AS DurationMS,
@@ -176,16 +173,25 @@ export class AppDataAccess extends DataAccessBase {
             SUM(t.CurrentCost) AS CurrentCost,
             SUM(t.CurrentValue) AS CurrentValue,
             SUM(CASE WHEN t.TotalGain IS NOT NULL THEN t.TotalGain ELSE 0 END) AS TotalGain,
-            CASE WHEN SUM(ABS(t.CurrentCost)) > 0 THEN SUM(CASE WHEN t.TotalGain IS NOT NULL THEN t.TotalGain ELSE 0 END) / SUM(ABS(t.CurrentCost)) ELSE NULL END AS TotalGainPct,
+            -- Same definition as a single trade (gain / largest risk), so closed trades count in the denominator
+            CASE WHEN SUM(ABS(t.LargestRisk)) > 0 THEN SUM(CASE WHEN t.TotalGain IS NOT NULL THEN t.TotalGain ELSE 0 END) / SUM(ABS(t.LargestRisk)) ELSE NULL END AS TotalGainPct,
             SUM(ABS(t.LargestRisk)) AS LargestRisk,
             SUM(t.TotalFees) AS TotalFees,
-            SUM(t.TotalOrderCount) AS TotalOrderCount,
+            CAST(SUM(t.TotalOrderCount) AS SIGNED) AS TotalOrderCount,
             MAX(CASE WHEN t.ManuallyAdjusted = 1 THEN 1 ELSE 0 END) AS ManuallyAdjusted,
             MAX(q.LastUpdated) AS CurrentPriceDateTime,
             SUM(CASE WHEN t.RealizedGain IS NOT NULL THEN t.RealizedGain ELSE 0 END) AS RealizedGain,
             SUM(CASE WHEN t.UnrealizedGain IS NOT NULL THEN t.UnrealizedGain ELSE 0 END) AS UnrealizedGain,
-            CASE WHEN SUM(t.OpenQuantity) > 0 THEN SUM(CASE WHEN t.AvgEntryPrice IS NOT NULL THEN t.AvgEntryPrice * t.OpenQuantity ELSE 0 END) / SUM(t.OpenQuantity) ELSE NULL END AS AvgEntryPrice,
-            CASE WHEN SUM(t.OpenQuantity) > 0 THEN SUM(CASE WHEN t.AvgExitPrice IS NOT NULL THEN t.AvgExitPrice * t.OpenQuantity ELSE 0 END) / SUM(t.OpenQuantity) ELSE NULL END AS AvgExitPrice,
+            -- Average prices only make sense for a single symbol. Weight each trade by its share count,
+            -- estimated as LargestRisk / AvgEntryPrice so closed trades are included.
+            CASE WHEN COUNT(DISTINCT t.Symbol) > 1 THEN NULL
+                 WHEN SUM(CASE WHEN t.AvgEntryPrice > 0 THEN ABS(t.LargestRisk) / t.AvgEntryPrice ELSE 0 END) > 0
+                 THEN SUM(CASE WHEN t.AvgEntryPrice > 0 THEN ABS(t.LargestRisk) ELSE 0 END) / SUM(CASE WHEN t.AvgEntryPrice > 0 THEN ABS(t.LargestRisk) / t.AvgEntryPrice ELSE 0 END)
+                 ELSE NULL END AS AvgEntryPrice,
+            CASE WHEN COUNT(DISTINCT t.Symbol) > 1 THEN NULL
+                 WHEN SUM(CASE WHEN t.AvgExitPrice IS NOT NULL AND t.AvgEntryPrice > 0 THEN ABS(t.LargestRisk) / t.AvgEntryPrice ELSE 0 END) > 0
+                 THEN SUM(CASE WHEN t.AvgExitPrice IS NOT NULL AND t.AvgEntryPrice > 0 THEN t.AvgExitPrice * ABS(t.LargestRisk) / t.AvgEntryPrice ELSE 0 END) / SUM(CASE WHEN t.AvgExitPrice IS NOT NULL AND t.AvgEntryPrice > 0 THEN ABS(t.LargestRisk) / t.AvgEntryPrice ELSE 0 END)
+                 ELSE NULL END AS AvgExitPrice,
             a.Name AS AccountName,
             b.Name AS BrokerName
           FROM Trades t
@@ -195,7 +201,6 @@ export class AppDataAccess extends DataAccessBase {
           LEFT JOIN SymbolGroups sg ON FIND_IN_SET(t.Symbol, REPLACE(sg.Symbols, ' ', '')) > 0 AND sg.RollupGroup = 1
           ${whereClause}
           GROUP BY t.AccountID, a.BrokerID, COALESCE(sg.Name, t.Symbol), t.LongTrade
-          ${havingClause}
           ORDER BY ${orderByClause}`;
         const [rows] = await conn.query(query);
         const arr = rows as any[];
@@ -436,57 +441,56 @@ export class AppDataAccess extends DataAccessBase {
           ${dateWhere}
           ORDER BY ${orderByClause}`;
       } else {
-            // Aggregate all accounts for each period. If a brokerId is specified, only include accounts for that broker.
-            if (filter.brokerId != null) {
-              dateWhere += ' AND a.BrokerID = ?';
-              query = `
-                SELECT
-                  NULL AS AccountID,
-                  ah.PeriodEnd AS PeriodEnd,
-                  SUM(ah.Balance) AS Balance,
-                  SUM(ah.OrdersExecuted) AS OrdersExecuted,
-                  SUM(ah.TransferAmount) AS TransferAmount,
-                  GROUP_CONCAT(DISTINCT ah.TransferDescription SEPARATOR ' | ') AS TransferDescription,
-                  MAX(ah.BalanceUpdateTime) AS BalanceUpdateTime,
-                  SUM(ah.BalanceChangeAmount) AS BalanceChangeAmount,
-                  CASE WHEN (SUM(ah.Balance) - SUM(ah.BalanceChangeAmount)) = 0 THEN NULL 
-                       ELSE SUM(ah.BalanceChangeAmount) / (SUM(ah.Balance) - SUM(ah.BalanceChangeAmount)) END AS BalanceChangePct,
-                  SUM(ah.InvestedAmount) AS InvestedAmount,
-                  SUM(ah.NetGain) AS NetGain,
-                  CASE WHEN SUM(ah.InvestedAmount) = 0 THEN NULL 
-                       ELSE SUM(ah.NetGain) / SUM(ah.InvestedAmount) END AS NetGainPct,
-                  ah.RollupPeriod AS RollupPeriod,
-                  NULL AS Comment
-                FROM AccountHistory ah
-                JOIN Accounts a ON ah.AccountID = a.AccountID
-                ${dateWhere}
-                GROUP BY ah.PeriodEnd, ah.RollupPeriod
-                ORDER BY ${orderByClause}`;
-              queryParams.push(filter.brokerId);
-            } else {
-              query = `
-                SELECT
-                  NULL AS AccountID,
-                  PeriodEnd,
-                  SUM(Balance) AS Balance,
-                  SUM(OrdersExecuted) AS OrdersExecuted,
-                  SUM(TransferAmount) AS TransferAmount,
-                  GROUP_CONCAT(DISTINCT TransferDescription SEPARATOR ' | ') AS TransferDescription,
-                  MAX(BalanceUpdateTime) AS BalanceUpdateTime,
-                  SUM(BalanceChangeAmount) AS BalanceChangeAmount,
-                  CASE WHEN (SUM(Balance) - SUM(BalanceChangeAmount)) = 0 THEN NULL 
-                       ELSE SUM(BalanceChangeAmount) / (SUM(Balance) - SUM(BalanceChangeAmount)) END AS BalanceChangePct,
-                  SUM(InvestedAmount) AS InvestedAmount,
-                  SUM(NetGain) AS NetGain,
-                  CASE WHEN SUM(InvestedAmount) = 0 THEN NULL 
-                       ELSE SUM(NetGain) / SUM(InvestedAmount) END AS NetGainPct,
-                  RollupPeriod,
-                  NULL AS Comment
-                FROM AccountHistory
-                ${dateWhere}
-                GROUP BY PeriodEnd, RollupPeriod
-                ORDER BY ${orderByClause}`;
-            }
+        // Combine all accounts (or one broker's accounts) for each period. Every account that has started by a
+        // period counts in it: an account with no record for the period (a failed refresh, or sparse early history)
+        // contributes its latest earlier balance, invested amount and net gain, so the total doesn't dip. Transfers,
+        // balance changes and order counts count only in the period they happened.
+        const brokerJoin = filter.brokerId != null ? 'JOIN Accounts a ON a.AccountID = ah.AccountID AND a.BrokerID = ?' : '';
+        const brokerParams = filter.brokerId != null ? [filter.brokerId] : [];
+        const current = 'ah.PeriodEnd = g.PeriodEnd';
+        const changeAmount = `SUM(CASE WHEN ${current} THEN ah.BalanceChangeAmount ELSE 0 END)`;
+        query = `
+          WITH dates AS (
+            SELECT DISTINCT PeriodEnd FROM AccountHistory ah ${brokerJoin} ${dateWhere}
+          ),
+          accts AS (
+            SELECT ah.AccountID, MIN(ah.PeriodEnd) AS FirstPeriodEnd
+            FROM AccountHistory ah ${brokerJoin}
+            WHERE ah.RollupPeriod = ?
+            GROUP BY ah.AccountID
+          ),
+          grid AS (
+            SELECT d.PeriodEnd, acc.AccountID,
+              (SELECT MAX(h.PeriodEnd) FROM AccountHistory h
+               WHERE h.AccountID = acc.AccountID AND h.RollupPeriod = ? AND h.PeriodEnd <= d.PeriodEnd) AS SourcePeriodEnd
+            FROM dates d
+            JOIN accts acc ON acc.FirstPeriodEnd <= d.PeriodEnd
+          )
+          SELECT
+            NULL AS AccountID,
+            g.PeriodEnd AS PeriodEnd,
+            SUM(ah.Balance) AS Balance,
+            SUM(CASE WHEN ${current} THEN ah.OrdersExecuted END) AS OrdersExecuted,
+            SUM(CASE WHEN ${current} THEN ah.TransferAmount END) AS TransferAmount,
+            GROUP_CONCAT(DISTINCT CASE WHEN ${current} THEN ah.TransferDescription END SEPARATOR ' | ') AS TransferDescription,
+            MAX(ah.BalanceUpdateTime) AS BalanceUpdateTime,
+            ${changeAmount} AS BalanceChangeAmount,
+            CASE WHEN (SUM(ah.Balance) - ${changeAmount}) = 0 THEN NULL
+                 ELSE ${changeAmount} / (SUM(ah.Balance) - ${changeAmount}) END AS BalanceChangePct,
+            SUM(ah.InvestedAmount) AS InvestedAmount,
+            SUM(ah.NetGain) AS NetGain,
+            -- Only accounts that have a NetGain contribute to the denominator (NetGain is NULL when InvestedAmount <= 0)
+            CASE WHEN COALESCE(SUM(CASE WHEN ah.NetGain IS NOT NULL THEN ah.InvestedAmount END), 0) = 0 THEN NULL
+                 ELSE SUM(ah.NetGain) / SUM(CASE WHEN ah.NetGain IS NOT NULL THEN ah.InvestedAmount END) END AS NetGainPct,
+            MAX(ah.RollupPeriod) AS RollupPeriod,
+            NULL AS Comment
+          FROM grid g
+          JOIN AccountHistory ah ON ah.AccountID = g.AccountID AND ah.RollupPeriod = ? AND ah.PeriodEnd = g.SourcePeriodEnd
+          GROUP BY g.PeriodEnd
+          ORDER BY ${orderByClause}`;
+        // dateWhere's parameters (rollup period, dates) follow the broker in the dates CTE.
+        const dateParams = queryParams.splice(0);
+        queryParams.push(...brokerParams, ...dateParams, ...brokerParams, filter.rollupPeriod, filter.rollupPeriod, filter.rollupPeriod);
       }
       
       const [rows] = await conn.query(query, queryParams);
@@ -497,6 +501,44 @@ export class AppDataAccess extends DataAccessBase {
       
       return arr.map(row => super.mapRowToAccountHistory(row));
     });
+  }
+
+  /**
+   * The combined all-time high and drawdown of all accounts (or one broker's accounts), measured like each account's
+   * own (DataAccess.RefreshAccountATH): on net gain, so deposits, withdrawals and transfers don't count.
+   * AllTimeHigh is the highest combined net gain plus today's combined invested amount; Drawdown is the highest combined
+   * net gain minus today's. Uses the same combined daily history as GetAccountHistory, so an account missing on a day
+   * counts at its latest values. Adding up each account's own high would overstate it: those fall on different days.
+   */
+  public static async GetCombinedAllTimeHigh(brokerId: number | null = null): Promise<CombinedAllTimeHigh | null> {
+    const rows = await this.GetAccountHistory(
+      new AccountHistoryFilter('PeriodEnd', 'asc', null, null, null, RollupPeriod.Daily, brokerId)
+    );
+    return AppDataAccess.CalculateCombinedAllTimeHigh(rows);
+  }
+
+  /** See GetCombinedAllTimeHigh. rows: combined daily history in date order. */
+  public static CalculateCombinedAllTimeHigh(rows: Array<Pick<AccountHistory, 'PeriodEnd' | 'Balance' | 'InvestedAmount'>>): CombinedAllTimeHigh | null {
+    const days = rows.filter(r => r.Balance != null);
+    if (days.length === 0) {
+      return null;
+    }
+    const gainOf = (r: typeof days[number]) => Number(r.Balance) - Number(r.InvestedAmount ?? 0);
+    let peak = days[0];
+    for (const day of days) {
+      if (gainOf(day) >= gainOf(peak)) {
+        peak = day;
+      }
+    }
+    const latest = days[days.length - 1];
+    const allTimeHigh = gainOf(peak) + Number(latest.InvestedAmount ?? 0);
+    const drawdown = Math.max(0, gainOf(peak) - gainOf(latest));
+    return {
+      AllTimeHigh: allTimeHigh,
+      PeriodEnd: new Date(peak.PeriodEnd).toISOString().substring(0, 10),
+      Drawdown: drawdown,
+      DrawdownPct: allTimeHigh > 0 ? drawdown / allTimeHigh : null
+    };
   }
 
   /**
@@ -616,33 +658,28 @@ export class AppDataAccess extends DataAccessBase {
   // Trade History
   // ==========================
 
-  public static async GetTradeHistory(filter: TradeHistoryFilter): Promise<Array<TradeHistory & { AccountName: string; Symbol: string; Closed: boolean; BrokerID: number | null; BrokerName: string | null; AvgEntryPrice: number | null; AvgExitPrice: number | null; LongTrade: boolean | null; LargestRisk: number | null }>> {
+  public static async GetTradeHistory(filter: TradeHistoryFilter): Promise<Array<TradeHistory & { AccountName: string; Symbol: string; Closed: boolean; BrokerID: number | null; BrokerName: string | null; AvgEntryPrice: number | null; AvgExitPrice: number | null; LongTrade: boolean | null; LargestRisk: number | null; PeriodRealizedGain: number | null; PreviousCurrentValue: number | null }>> {
     return this.withConnection(async (conn) => {
+      // Each history row is compared with the trade's previous history record for the same rollup period
+      // (the same record TradeRollup measured PeriodGain from), which may be outside the filtered range.
+      const previousJoin = `
+        LEFT JOIN TradeHistory prev ON prev.AccountID = th.AccountID AND prev.TradeID = th.TradeID AND prev.RollupPeriod = th.RollupPeriod
+          AND prev.PeriodEnd = (
+            SELECT MAX(p2.PeriodEnd) FROM TradeHistory p2
+            WHERE p2.AccountID = th.AccountID AND p2.TradeID = th.TradeID AND p2.RollupPeriod = th.RollupPeriod AND p2.PeriodEnd < th.PeriodEnd
+          )`;
+      // Realized gain booked during the period (RealizedGainAtPeriodEnd is trade-to-date)
+      const periodRealizedExpr = 'CASE WHEN th.RealizedGainAtPeriodEnd IS NULL THEN NULL ELSE th.RealizedGainAtPeriodEnd - COALESCE(prev.RealizedGainAtPeriodEnd, 0) END';
+      // A trade counts as closed for a period when it had no open quantity at the period end
+      const closedAtPeriodEndExpr = 'CASE WHEN th.OpenQuantityAtPeriodEnd IS NULL THEN 1 ELSE 0 END';
+
       // Handle symbol group grouping mode
       if (filter.groupBy === 'symbolGroup') {
-        // Get WHERE clause but exclude symbol filtering (we'll handle it in HAVING)
-        const symbolsToFilter = filter.symbols;
-        const symbolToFilter = filter.symbol;
-        filter.symbols = null;
-        filter.symbol = null;
+        // Symbol filters apply to the underlying trade symbols, before grouping
         const whereClause = filter.getWhereClause();
         const whereParams = filter.getWhereParams();
-        filter.symbols = symbolsToFilter;
-        filter.symbol = symbolToFilter;
         
         const orderByClause = filter.getOrderByClause(true, true);
-        
-        // Build HAVING clause for symbol group filtering
-        let havingClause = '';
-        const havingParams: any[] = [];
-        if (symbolsToFilter && symbolsToFilter.length > 0) {
-          const placeholders = symbolsToFilter.map(() => '?').join(', ');
-          havingClause = `HAVING Symbol IN (${placeholders})`;
-          havingParams.push(...symbolsToFilter);
-        } else if (symbolToFilter) {
-          havingClause = `HAVING Symbol = ?`;
-          havingParams.push(symbolToFilter);
-        }
 
         const query = `
           SELECT 
@@ -650,14 +687,21 @@ export class AppDataAccess extends DataAccessBase {
             th.AccountID,
             NULL AS TradeID,
             COALESCE(sg.Name, t.Symbol) AS Symbol,
-            CASE WHEN SUM(CASE WHEN t.Closed = 0 THEN 1 ELSE 0 END) > 0 THEN 0 ELSE 1 END AS Closed,
+            CASE WHEN SUM(CASE WHEN th.OpenQuantityAtPeriodEnd IS NOT NULL THEN 1 ELSE 0 END) > 0 THEN 0 ELSE 1 END AS Closed,
             th.RollupPeriod,
             th.PeriodEnd,
             SUM(th.PeriodGain) AS PeriodGain,
-            CASE WHEN SUM(ABS(th.CurrentCost)) > 0 THEN SUM(th.PeriodGain) / SUM(ABS(th.CurrentCost)) ELSE NULL END AS PeriodGainPct,
+            -- Period pct: gain over the value held at the start of the period (the previous record's value),
+            -- or the capital risked for trades with no previous record
+            CASE WHEN SUM(CASE WHEN prev.CurrentValue > 0 THEN prev.CurrentValue ELSE ABS(t.LargestRisk) END) > 0
+                 THEN SUM(th.PeriodGain) / SUM(CASE WHEN prev.CurrentValue > 0 THEN prev.CurrentValue ELSE ABS(t.LargestRisk) END)
+                 ELSE NULL END AS PeriodGainPct,
             SUM(th.TotalGain) AS TotalGain,
-            CASE WHEN SUM(ABS(th.CurrentCost)) > 0 THEN SUM(th.TotalGain) / SUM(ABS(th.CurrentCost)) ELSE NULL END AS TotalGainPct,
-            NULL AS LargestRisk,
+            -- Total pct: gain over current cost for trades open at period end, or the capital risked for closed ones
+            CASE WHEN SUM(CASE WHEN th.OpenQuantityAtPeriodEnd IS NOT NULL AND ABS(th.CurrentCost) > 0 THEN ABS(th.CurrentCost) ELSE ABS(t.LargestRisk) END) > 0
+                 THEN SUM(th.TotalGain) / SUM(CASE WHEN th.OpenQuantityAtPeriodEnd IS NOT NULL AND ABS(th.CurrentCost) > 0 THEN ABS(th.CurrentCost) ELSE ABS(t.LargestRisk) END)
+                 ELSE NULL END AS TotalGainPct,
+            SUM(ABS(t.LargestRisk)) AS LargestRisk,
             SUM(th.CurrentValue) AS CurrentValue,
             SUM(th.CurrentCost) AS CurrentCost,
             NULL AS AvgEntryPrice,
@@ -668,6 +712,8 @@ export class AppDataAccess extends DataAccessBase {
             NULL AS BreakevenPriceAtPeriodEnd,
             SUM(th.RealizedGainAtPeriodEnd) AS RealizedGainAtPeriodEnd,
             SUM(th.UnrealizedGainAtPeriodEnd) AS UnrealizedGainAtPeriodEnd,
+            SUM(${periodRealizedExpr}) AS PeriodRealizedGain,
+            SUM(prev.CurrentValue) AS PreviousCurrentValue,
             a.Name AS AccountName,
             a.BrokerID AS BrokerID,
             b.Name AS BrokerName
@@ -676,13 +722,13 @@ export class AppDataAccess extends DataAccessBase {
           LEFT JOIN Brokers b ON a.BrokerID = b.BrokerID
           INNER JOIN Trades t ON th.TradeID = t.TradeID
           LEFT JOIN SymbolGroups sg ON FIND_IN_SET(t.Symbol, REPLACE(sg.Symbols, ' ', '')) > 0 AND sg.RollupGroup = 1
+          ${previousJoin}
           ${whereClause}
           GROUP BY th.AccountID, th.RollupPeriod, th.PeriodEnd, COALESCE(sg.Name, t.Symbol), a.Name, a.BrokerID, b.Name
-          ${havingClause}
           ORDER BY ${orderByClause}
         `;
 
-        const [rows] = await conn.query(query, [...whereParams, ...havingParams]);
+        const [rows] = await conn.query(query, whereParams);
         const arr = rows as any[];
         if (!arr || arr.length === 0) {
           return [];
@@ -709,6 +755,8 @@ export class AppDataAccess extends DataAccessBase {
           BreakevenPriceAtPeriodEnd: row.BreakevenPriceAtPeriodEnd ?? null,
           RealizedGainAtPeriodEnd: row.RealizedGainAtPeriodEnd ?? null,
           UnrealizedGainAtPeriodEnd: row.UnrealizedGainAtPeriodEnd ?? null,
+          PeriodRealizedGain: row.PeriodRealizedGain ?? null,
+          PreviousCurrentValue: row.PreviousCurrentValue ?? null,
           AccountName: row.AccountName ?? '',
           Symbol: row.Symbol ?? '',
           Closed: !!row.Closed,
@@ -771,7 +819,8 @@ export class AppDataAccess extends DataAccessBase {
       const avgExitCol = includeJoins || !filter.columns ? 't.AvgExitPrice AS AvgExitPrice,' : '';
       const longTradeCol = includeJoins || !filter.columns ? 't.LongTrade AS LongTrade,' : '';
       const largestRiskCol = includeJoins || !filter.columns ? 't.LargestRisk AS LargestRisk,' : '';
-      const closedCol = 'CAST(t.Closed AS UNSIGNED) AS Closed';
+      const closedCol = `${closedAtPeriodEndExpr} AS Closed`;
+      const previousCols = `${periodRealizedExpr} AS PeriodRealizedGain, prev.CurrentValue AS PreviousCurrentValue,`;
 
       const query = `
         SELECT 
@@ -784,11 +833,13 @@ export class AppDataAccess extends DataAccessBase {
           ${avgExitCol}
           ${longTradeCol}
           ${largestRiskCol}
+          ${previousCols}
           ${closedCol}
         FROM TradeHistory th
         ${accountJoin}
         ${brokerJoin}
         ${tradeJoin}
+        ${previousJoin}
         ${whereClause}
         ORDER BY ${orderByClause}
       `;
@@ -820,6 +871,8 @@ export class AppDataAccess extends DataAccessBase {
         BreakevenPriceAtPeriodEnd: row.BreakevenPriceAtPeriodEnd ?? null,
         RealizedGainAtPeriodEnd: row.RealizedGainAtPeriodEnd ?? null,
         UnrealizedGainAtPeriodEnd: row.UnrealizedGainAtPeriodEnd ?? null,
+        PeriodRealizedGain: row.PeriodRealizedGain ?? null,
+        PreviousCurrentValue: row.PreviousCurrentValue ?? null,
         AccountName: row.AccountName ?? '',
         Symbol: row.Symbol ?? '',
         Closed: !!row.Closed,
@@ -850,8 +903,9 @@ export class AppDataAccess extends DataAccessBase {
 
       // Filter by ExpiryType - include NULL (no data) or rows with matching types
       if (filter.expiryTypes && filter.expiryTypes.length > 0) {
-        const quotedTypes = filter.expiryTypes.map(t => `'${t}'`).join(',');
-        conditions.push(`(em.Symbol IS NULL OR em.ExpiryType IN (${quotedTypes}))`);
+        const placeholders = filter.expiryTypes.map(() => '?').join(',');
+        conditions.push(`(em.Symbol IS NULL OR em.ExpiryType IN (${placeholders}))`);
+        whereParams.push(...filter.expiryTypes);
       }
 
       // Filter by specific symbol (only include rows for that registered symbol)
@@ -894,13 +948,13 @@ export class AppDataAccess extends DataAccessBase {
         ExpiryType: row.ExpiryType || '',
         ExpiryDate: row.ExpiryDate ? new Date(row.ExpiryDate).toISOString().split('T')[0] : '',
         CurrentPrice: row.CurrentPrice != null ? parseFloat(row.CurrentPrice) : null,
-        IV: row.IV ? parseFloat(row.IV) : 0,
-        ClosingPrice: row.ClosingPrice ? parseFloat(row.ClosingPrice) : 0,
-        Delta: row.Delta ? parseFloat(row.Delta) : 0,
-        OneSigmaHigh: row.OneSigmaHigh ? parseFloat(row.OneSigmaHigh) : 0,
-        OneSigmaLow: row.OneSigmaLow ? parseFloat(row.OneSigmaLow) : 0,
-        TwoSigmaHigh: row.TwoSigmaHigh ? parseFloat(row.TwoSigmaHigh) : 0,
-        TwoSigmaLow: row.TwoSigmaLow ? parseFloat(row.TwoSigmaLow) : 0,
+        IV: row.IV != null ? parseFloat(row.IV) : null,
+        ClosingPrice: row.ClosingPrice != null ? parseFloat(row.ClosingPrice) : null,
+        Delta: row.Delta != null ? parseFloat(row.Delta) : null,
+        OneSigmaHigh: row.OneSigmaHigh != null ? parseFloat(row.OneSigmaHigh) : null,
+        OneSigmaLow: row.OneSigmaLow != null ? parseFloat(row.OneSigmaLow) : null,
+        TwoSigmaHigh: row.TwoSigmaHigh != null ? parseFloat(row.TwoSigmaHigh) : null,
+        TwoSigmaLow: row.TwoSigmaLow != null ? parseFloat(row.TwoSigmaLow) : null,
         LastUpdated: row.LastUpdated ? new Date(row.LastUpdated).toISOString() : '',
         QuoteLastUpdated: row.QuoteLastUpdated ? new Date(row.QuoteLastUpdated) : null
       }));

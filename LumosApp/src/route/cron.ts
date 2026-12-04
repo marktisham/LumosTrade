@@ -19,6 +19,8 @@ router.get('/', async (req: Request, res: Response) => {
         const failureMessage = conductorError.FormatFailures();
         if (failureMessage) {
           ErrorHelper.LogErrorForGCP(new Error(`Broker refresh completed with failures: ${failureMessage}`), 'Broker refresh completed with failures');
+          // Report the run as failed so Cloud Scheduler shows it. The accounts that succeeded keep their updates.
+          return res.status(500).json({ success: false, message: failureMessage });
         }
         return res.status(200).json({ success: true, message: 'Broker data refreshed successfully' });
 

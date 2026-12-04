@@ -1,7 +1,7 @@
 import { Request, Response } from 'express';
 import { Account, AccountHistory, DataAccess, DateUtils, Conductor, RollupPeriod, RollupUtils } from 'lumostrade';
 import { BalanceFilter } from '../database/BalanceFilter';
-import { AppDataAccess } from '../database/AppDataAccess';
+import { AppDataAccess, CombinedAllTimeHigh } from '../database/AppDataAccess';
 
 export type AccountHistoryResponse = {
   AccountID: number | null;
@@ -40,6 +40,8 @@ type AccountsApiResponse = {
   rollupPeriod: RollupPeriod;
   accounts: AccountHistoryResponse[];
   brokers?: Array<{ BrokerID: number; Name: string }>;
+  /** Combined all-time high and drawdown of the accounts shown, for the totals. */
+  combinedAllTimeHigh: CombinedAllTimeHigh | null;
   sort: SortState;
 };
 
@@ -188,11 +190,11 @@ export default async function accountsRequest(req: Request, res: Response) {
     
     // Auto-refresh balances on initial page load if we're on a trading day and missing today's balances
     if (!op && !periodEndParam) {
-      const now = new Date();
-      const isTradingDay = !DateUtils.IsWeekend(now);
+      // Use the Eastern date: the server runs in UTC, where Sunday evening is already Monday
+      const todayET = DateUtils.GetEasternToday();
+      const isTradingDay = !DateUtils.IsWeekend(new Date(todayET + 'T12:00:00Z'));
       
       if (isTradingDay) {
-        const todayET = DateUtils.GetEasternToday();
         
         // Quick check: do we have any balance records for today?
         const todayFilter = BalanceFilter.fromQueryParams(undefined, undefined, todayET, String(RollupPeriod.Daily));
@@ -274,6 +276,7 @@ export default async function accountsRequest(req: Request, res: Response) {
     const accounts = results.map(({ account, balance }) => mapToResponse(account, balance));
       // Include broker list for client-side filter dropdown
     const brokers = await DataAccess.GetBrokers();
+    const combinedAllTimeHigh = await AppDataAccess.GetCombinedAllTimeHigh(filter.brokerId ?? null);
     const response: AccountsApiResponse & { refreshErrors?: string; operationType?: string } = {
       asOf: new Date().toISOString(),
       periodEnd,
@@ -282,6 +285,7 @@ export default async function accountsRequest(req: Request, res: Response) {
       rollupPeriod,
       accounts,
         brokers,
+      combinedAllTimeHigh,
       sort: {
         key: filter.sortColumn,
         direction: filter.sortDirection

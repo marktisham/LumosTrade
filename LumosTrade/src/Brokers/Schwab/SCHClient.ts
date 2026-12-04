@@ -22,6 +22,9 @@ export class SCHClient implements BrokerClient {
 
   protected static oauthClient: OAuth2Client | undefined;
 
+  // Orders are always requested at least this many days back (see buildOrdersUrlWithDates).
+  private static readonly MIN_ORDER_LOOKBACK_DAYS = 60;
+
   /**
    * Reset the OAuth client to force re-initialization.
    * Call this after updating tokens to ensure the client uses the latest credentials.
@@ -187,6 +190,15 @@ export class SCHClient implements BrokerClient {
       if (fromDateObj < oneYearBack) {
         fromDateObj = oneYearBack;
       }
+    }
+
+    // Schwab filters on the time an order was entered, not when it filled, so an order entered before the
+    // last import that filled after it (e.g. a good-till-cancelled limit order) would be missed. Always look
+    // back at least this far, as the E*TRADE client does. Orders already imported are filtered out later.
+    const minLookback = new Date();
+    minLookback.setDate(minLookback.getDate() - SCHClient.MIN_ORDER_LOOKBACK_DAYS);
+    if (fromDateObj > minLookback) {
+      fromDateObj = minLookback;
     }
     const fromDate = this.formatDateForSchwab(fromDateObj);
 

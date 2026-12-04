@@ -1,7 +1,8 @@
 import { DataAccess } from '../../database/DataAccess';
 import { Account } from '../../interfaces/Account';
 import { AccountHistory } from '../../interfaces/AccountHistory';
-import { RollupPeriod } from '../../utils/RollupUtils';
+import { RollupPeriod, RollupUtils } from '../../utils/RollupUtils';
+import { DateUtils } from '../../utils/DateUtils';
 import { AccountRollupCalculator } from './AccountRollupCalculator';
 import { BrokerManager } from '../BrokerManager';
 import { SimulationContext } from '../Simulator/SimulationContext';
@@ -58,8 +59,11 @@ export class AccountRollupBackfill {
       console.log(`Backfilling account rollups for account ${account.Name} (${accountId}) for all dates...`);
     }
 
-    // Load daily records from the specified date (or all if fromDate is null)
-    let dailyRecords = await DataAccess.GetAccountHistoryOnOrAfterDate(account, fromDate, RollupPeriod.Daily);
+    // Daily records are recalculated from fromDate (or all if null). The week and month containing fromDate also need
+    // their earlier daily records, so their totals include transfers made before fromDate; load from the earlier start.
+    const fromDateStr = fromDate ? DateUtils.ToDateStringInTimeZone(fromDate) : null;
+    const loadFrom = fromDateStr ? this.getEarliestPeriodStart(fromDateStr) : null;
+    let dailyRecords = await DataAccess.GetAccountHistoryOnOrAfterDate(account, loadFrom, RollupPeriod.Daily);
     
     if (dailyRecords.length === 0) {
       console.log(`No daily records found for account ${account.Name} (${accountId}). Nothing to backfill.`);
@@ -74,7 +78,7 @@ export class AccountRollupBackfill {
     console.log(`Backfilling from ${firstDate} to ${lastDate}...`);
 
     // Step 1: Recalculate all daily records with updated delta values
-    dailyRecords = await this.backfillDailyRollups(account, dailyRecords);
+    dailyRecords = await this.backfillDailyRollups(account, dailyRecords, fromDateStr);
 
     // Step 2: Regenerate weekly rollups from daily data
     await this.backfillPeriodRollups(account, RollupPeriod.Weekly, dailyRecords);
@@ -91,7 +95,8 @@ export class AccountRollupBackfill {
    */
   private static async backfillDailyRollups(
     account: Account,
-    dailyRecords: AccountHistory[]
+    dailyRecords: AccountHistory[],
+    fromDateStr: string | null = null
   ): Promise<AccountHistory[]> {
     const accountId = account.AccountID!;
     console.log(`Recalculating ${dailyRecords.length} daily records...`);
@@ -99,6 +104,10 @@ export class AccountRollupBackfill {
     for (let i = 0; i < dailyRecords.length; i++) {
       const currentRecord = dailyRecords[i];
       const currentDate = currentRecord.PeriodEnd.toISOString().substring(0, 10);
+      if (fromDateStr != null && currentDate < fromDateStr) {
+        // Loaded only for the weekly and monthly totals; left as is.
+        continue;
+      }
 
       let previousRecord: AccountHistory | null = i > 0 ? dailyRecords[i - 1] : null;
       if (previousRecord == null) {
@@ -134,6 +143,16 @@ export class AccountRollupBackfill {
 
     console.log(`Daily recalculation complete.`);
     return dailyRecords;
+  }
+
+  /**
+   * The start (YYYY-MM-DD) of the earlier of the week and the month that contain the given date.
+   */
+  public static getEarliestPeriodStart(dateStr: string): string {
+    const date = new Date(dateStr + 'T12:00:00Z');
+    const [weekStart] = RollupUtils.GetRollupPeriod(RollupPeriod.Weekly, date);
+    const [monthStart] = RollupUtils.GetRollupPeriod(RollupPeriod.Monthly, date);
+    return weekStart < monthStart ? weekStart : monthStart;
   }
 
   /**

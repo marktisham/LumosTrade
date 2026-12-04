@@ -2,6 +2,7 @@ import { AccountRollupCalculator } from '../processor/Account/AccountRollupCalcu
 import { Account } from '../interfaces/Account';
 import { AccountHistory } from '../interfaces/AccountHistory';
 import { RollupPeriod } from '../utils/RollupUtils';
+import { DataAccess } from '../database/DataAccess';
 
 describe('AccountRollupCalculator.findInvestedAmount', () => {
   let testAccount: Account;
@@ -158,6 +159,96 @@ describe('AccountRollupCalculator.findInvestedAmount', () => {
 
       expect(monthlyHistory.InvestedAmount).toBe(1000);
       expect(monthlyHistory.NetGain).toBe(50);
+    });
+  });
+
+  describe('First record of an account', () => {
+    afterEach(() => {
+      jest.restoreAllMocks();
+    });
+
+    it('should keep the starting invested amount on the first daily record when recalculated', () => {
+      const first = new AccountHistory(42, RollupPeriod.Daily, new Date('2025-04-03T00:00:00.000Z'), 1100, null, null);
+      first.InvestedAmount = 1000;
+
+      const result = AccountRollupCalculator.CalculateRollupValues(
+        testAccount, RollupPeriod.Daily, '2025-04-03', '2025-04-03', 1100, first, null, [first], 0
+      );
+
+      expect(result.InvestedAmount).toBe(1000);
+      expect(result.NetGain).toBe(100);
+    });
+
+    it('should take the latest daily invested amount for the first weekly record, transfers included', () => {
+      const thu = new AccountHistory(42, RollupPeriod.Daily, new Date('2025-04-03T00:00:00.000Z'), 1000, null, null);
+      thu.InvestedAmount = 1000;
+      const fri = new AccountHistory(42, RollupPeriod.Daily, new Date('2025-04-04T00:00:00.000Z'), 1520, 500, 'Deposit');
+      fri.InvestedAmount = 1500;
+
+      const result = AccountRollupCalculator.CalculateRollupValues(
+        testAccount, RollupPeriod.Weekly, '2025-03-31', '2025-04-04', 1520, null, null, [thu, fri], 0
+      );
+
+      // Not just the 500 transferred this week.
+      expect(result.InvestedAmount).toBe(1500);
+      expect(result.NetGain).toBe(20);
+    });
+
+    it('should include a weekend daily record in its week', () => {
+      const sat = new AccountHistory(42, RollupPeriod.Daily, new Date('2025-04-12T00:00:00.000Z'), 914620, 500, 'Deposit');
+      sat.InvestedAmount = 914620;
+
+      const result = AccountRollupCalculator.CalculateRollupValues(
+        testAccount, RollupPeriod.Weekly, '2025-04-07', '2025-04-11', 914620, null, null, [sat], 0
+      );
+
+      expect(result.InvestedAmount).toBe(914620);
+      expect(result.TransferAmount).toBe(500);
+    });
+
+    it('should not carry forward a previous period with no invested amount', () => {
+      const previousWeek = new AccountHistory(42, RollupPeriod.Weekly, new Date('2021-08-06T00:00:00.000Z'), 1000, null, null);
+      const mon = new AccountHistory(42, RollupPeriod.Daily, new Date('2021-08-09T00:00:00.000Z'), 1000, null, null);
+      mon.InvestedAmount = 1000;
+
+      const result = AccountRollupCalculator.CalculateRollupValues(
+        testAccount, RollupPeriod.Weekly, '2021-08-09', '2021-08-13', 1000, null, previousWeek, [mon], 0
+      );
+
+      expect(result.InvestedAmount).toBe(1000);
+    });
+
+    it('should carry the previous period forward when the period record is new', async () => {
+      const previousWeek = new AccountHistory(42, RollupPeriod.Weekly, new Date('2025-03-28T00:00:00.000Z'), 1000, null, null);
+      previousWeek.InvestedAmount = 1000;
+      const fri = new AccountHistory(42, RollupPeriod.Daily, new Date('2025-04-04T00:00:00.000Z'), 1520, 500, 'Deposit');
+      fri.InvestedAmount = 1500;
+
+      jest.spyOn(DataAccess, 'GetAccountHistoryForPeriod').mockResolvedValue(null);
+      const priorSpy = jest.spyOn(DataAccess, 'GetAccountHistoryForPeriodPrior').mockResolvedValue(previousWeek);
+      const upsertSpy = jest.spyOn(DataAccess, 'UpsertAccountHistory').mockResolvedValue();
+
+      await AccountRollupCalculator.ProcessPeriodFromDailyRecords(testAccount, RollupPeriod.Weekly, '2025-04-04', [fri], [fri]);
+
+      expect(priorSpy).toHaveBeenCalled();
+      const saved = upsertSpy.mock.calls[0][1];
+      expect(saved.InvestedAmount).toBe(1500);
+      expect(saved.BalanceChangeAmount).toBe(520);
+    });
+  });
+
+  describe('GroupDailyRecordsByPeriod', () => {
+    it('should keep each daily record in the week and month of its own date', () => {
+      const day = (d: string) => new AccountHistory(42, RollupPeriod.Daily, new Date(d + 'T00:00:00.000Z'), 1000, null, null);
+      const records = [day('2025-09-26'), day('2025-09-29'), day('2025-09-30'), day('2025-10-01')];
+
+      const weeks = AccountRollupCalculator.GroupDailyRecordsByPeriod(RollupPeriod.Weekly, records);
+      expect(weeks.get('2025-09-26')!.map(r => r.PeriodEnd.toISOString().substring(0, 10))).toEqual(['2025-09-26']);
+      expect(weeks.get('2025-10-03')).toHaveLength(3);
+
+      const months = AccountRollupCalculator.GroupDailyRecordsByPeriod(RollupPeriod.Monthly, records);
+      expect(months.get('2025-09-30')).toHaveLength(3);
+      expect(months.get('2025-10-31')!.map(r => r.PeriodEnd.toISOString().substring(0, 10))).toEqual(['2025-10-01']);
     });
   });
 });

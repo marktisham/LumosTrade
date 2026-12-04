@@ -369,8 +369,14 @@ const renderStatsSection = (container: HTMLElement, orders: OrderRow[], asOf: st
     buyToCoverTotalRounded !== 0 ? `<div class="small text-muted">Buy To Cover: ${formatCurrencyNoDecimals(Math.abs(buyToCoverTotalRounded))}</div>` : ''
   ].filter(Boolean).join('\n');
 
+  // Share counts and a gain only make sense for one symbol. With several, show the net cost without them.
+  const symbolCount = new Set(orders.map(o => o.Symbol)).size;
+  const multipleSymbols = symbolCount > 1;
+
   let openQtyLine = '';
-  if (openQty > 0) {
+  if (multipleSymbols) {
+    openQtyLine = `<div class="mt-2"><div class="small text-muted">Across ${symbolCount} symbols</div></div>`;
+  } else if (openQty > 0) {
     if (costBasis > 0) {
       const breakevenPrice = costBasis / openQty;
       openQtyLine = `<div class="mt-2"><div class="small text-muted">Holding: ${numberFormatterNoDecimals.format(openQty)} @ ${formatCurrency(breakevenPrice)}</div></div>`;
@@ -382,11 +388,11 @@ const renderStatsSection = (container: HTMLElement, orders: OrderRow[], asOf: st
   }
 
   // Determine title and styling for Cost Basis/Gain card based on open qty
-  const cardTitle = openQty === 0 ? 'Total Gain' : 'Cost Basis';
+  const cardTitle = multipleSymbols ? 'Net Cost' : (openQty === 0 ? 'Total Gain' : 'Cost Basis');
   let cardValueClass = '';
   let cardValueFormatted = '';
   
-  if (openQty === 0) {
+  if (openQty === 0 && !multipleSymbols) {
     // When position is closed (openQty = 0), show total gain (inverse of cost basis)
     const totalGainRounded = -costBasisRounded;
     if (totalGainRounded < 0) {
@@ -1551,7 +1557,10 @@ const initializeOrdersTable = (mountPoint: HTMLElement) => {
     }
   };
 
+  // Each load gets a number; a response is shown only if no newer load started meanwhile.
+  let loadSequence = 0;
   const load = async (sortOverride?: SortState) => {
+    const sequence = ++loadSequence;
     const sortToUse = sortOverride ?? state.sort ?? DEFAULT_SORT;
     state.sort = sortToUse; // Update state with the sort being used
     let loadingTimer: number | null = window.setTimeout(() => setLoadingState(mountPoint), 250);
@@ -1569,6 +1578,7 @@ const initializeOrdersTable = (mountPoint: HTMLElement) => {
         state.dateRange,
         state.executedDate
       );
+      if (sequence !== loadSequence) { if (loadingTimer) clearTimeout(loadingTimer); return; }
       
       if (loadingTimer) { clearTimeout(loadingTimer); loadingTimer = null; }
       state.orders = data.orders;
@@ -1640,6 +1650,7 @@ const initializeOrdersTable = (mountPoint: HTMLElement) => {
       // Re-initialize dateRangeDropdown after each render
       initializeDateRangeDropdown();
     } catch (error) {
+      if (sequence !== loadSequence) { if (loadingTimer) clearTimeout(loadingTimer); return; }
       if (loadingTimer) { clearTimeout(loadingTimer); loadingTimer = null; }
       console.error('[ordersClient] Failed to render orders table', error);
       renderError(mountPoint, 'Unable to load orders right now. Please try again later.');

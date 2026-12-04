@@ -12,15 +12,21 @@ import { DateUtils } from '../../utils/DateUtils';
 export class TransactionImport {
 
   // Prefix of the comment on the adjustment orders that represent a symbol transfer.
-  private static readonly TRANSFER_COMMENT_PREFIX = 'Transferred ';
+  public static readonly TRANSFER_COMMENT_PREFIX = 'Transferred ';
 
   // A quote is accepted as the market price for a transaction dated within this many hours of it.
   private static readonly QUOTE_MAX_AGE_HOURS = 36;
 
+  // Brokers can post a transaction days after its transaction date, so each import looks back this many
+  // days before the previous import. Transactions already applied are recognized and skipped.
+  public static readonly LOOKBACK_DAYS = 7;
+
   public static async Import(broker: BrokerClient, account: Account): Promise<Date | null> {
 
     // Don't re-import more then we have to.
-    let fromDateUTC: Date | null = account.LatestBrokerTransactionDate ?? null;
+    let fromDateUTC: Date | null = account.LatestBrokerTransactionDate
+      ? new Date(account.LatestBrokerTransactionDate.getTime() - TransactionImport.LOOKBACK_DAYS * 24 * 60 * 60 * 1000)
+      : null;
     if(fromDateUTC == null) {
         const maxImportDays = process.env.MAX_IMPORT_DAYS ? parseInt(process.env.MAX_IMPORT_DAYS, 10) : Number(loadModuleConfig().get('LumosTrade.defaultMaxImportDays'));
         if (!maxImportDays || maxImportDays <= 0) {
@@ -43,8 +49,7 @@ export class TransactionImport {
     const txs : Transaction[] = await broker.GetTransactions(account,fromDateUTC);
 
     // Record the import start time and use that as the latest transaction date, even
-    // if we didn't see transactions up to that date. This is an optimization to future
-    // imports since we know we only need to look past this current time for new transactions.
+    // if we didn't see transactions up to that date. The next import starts LOOKBACK_DAYS before it.
     const importStartUTC: Date = new Date();
     let latestBrokerTxId: number | null = null;
     let earliestTransactionDate: Date | null = null;
@@ -56,11 +61,8 @@ export class TransactionImport {
     };
 
     for(const tx of txs) {
-        if(tx.BrokerTransactionID <= latestAccountTxId) {
-            // Already processed this transaction
-            continue;
-        }
-
+        // Transaction IDs are not compared with the latest ID seen: a transaction posted late can carry a
+        // lower ID than one already processed. Each transaction is matched against what it already created.
         if(latestBrokerTxId==null || tx.BrokerTransactionID > latestBrokerTxId) {
           latestBrokerTxId = tx.BrokerTransactionID;
         }
@@ -166,6 +168,13 @@ export class TransactionImport {
     actionDesc+= tx.Quantity < 0 ? `out of account ${account.Name}.` : `into account ${account.Name}.`;
     actionDesc+= ` Used best guess price $${price} from ${estimate.source}. Broker Description: ${tx.Description}`;
 
+    // The shares move value in or out of the account the same way a cash transfer does, so record it in the
+    // account history. Otherwise the change in balance is reported as a gain or loss. This is written before
+    // the order: the order is what marks the transaction as processed, and the history entry is de-duplicated
+    // on the transaction ID if this has to run again.
+    const historyTx = TransactionImport.BuildSymbolTransferHistoryTransaction(tx.BrokerTransactionID, tx.TransactionDate, tx.Symbol, tx.Quantity, price, tx.Description);
+    await AccountImport.AddAccountTransfer(account, historyTx);
+
     await this.insertAdjustmentOrder(
       account,          // account
       tx,               // transaction
@@ -178,6 +187,31 @@ export class TransactionImport {
 
     console.log(actionDesc);
     return true;
+  }
+
+  /**
+   * Build the cash-equivalent transfer recorded in account history for a symbol transfer.
+   * The amount is positive when shares come into the account and negative when they leave it.
+   *
+   * @param signedQuantity shares moved, negative when they leave the account
+   * @param price per-share price used for the transfer orders
+   */
+  public static BuildSymbolTransferHistoryTransaction(
+    brokerTransactionId: number,
+    transactionDate: Date,
+    symbol: string,
+    signedQuantity: number,
+    price: number,
+    brokerDescription: string | null
+  ): Transaction {
+    const quantity = RoundUtil.RoundForDB(Math.abs(signedQuantity))!;
+    const amount = RoundUtil.RoundForDB(quantity * price * (signedQuantity < 0 ? -1 : 1))!;
+    const direction = signedQuantity < 0 ? 'out' : 'in';
+    let description = `${quantity} ${symbol} transferred ${direction} at $${price}`;
+    if (brokerDescription != null && brokerDescription.trim() !== '') {
+      description += ` (${brokerDescription.trim()})`;
+    }
+    return new Transaction(null, brokerTransactionId, transactionDate, description, TransactionType.Transfer, null, null, null, amount);
   }
 
   /**
@@ -238,8 +272,7 @@ export class TransactionImport {
 
   private static async processAccountFundsTransfer(account: Account, tx: Transaction): Promise<boolean> {
       console.log(`Processing funds transfer for Account ${account.Name} (${account.AccountID}): Amount: ${tx.Amount}, Date: ${tx.TransactionDate}, Desc: ${tx.Description}`);
-      await AccountImport.AddAccountTransfer(account, tx);
-      return true;
+      return await AccountImport.AddAccountTransfer(account, tx);
   }
 
   private static async processDividendTransaction(account: Account, tx: Transaction): Promise<boolean> {

@@ -236,9 +236,9 @@ export class AccountHistoryFilter {
       }
       case 'LAST_6_MONTHS': {
         // Use last 6 months (inclusive of current day)
-        const start = new Date(today);
-        // subtract 6 months (keeps day-of-month where possible)
-        start.setMonth(start.getMonth() - 6);
+        // subtract 6 months, keeping the day of the month unless the earlier month is shorter (Aug 31 -> Feb 28, not Mar 3)
+        const lastDayOfStartMonth = new Date(y, m - 6 + 1, 0).getDate();
+        const start = new Date(y, m - 6, Math.min(d, lastDayOfStartMonth));
         return { startDate: toYMD(start), endDate: null };
       }
       case 'LAST_365_DAYS': {

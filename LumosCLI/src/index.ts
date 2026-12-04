@@ -16,7 +16,7 @@
  * limitations under the License.
  */
 
-import { Conductor, SCHClient, AccountImport, DataAccess, Order, OrderActionSellShort, OrderActionBuyToCover, Trade, TradeRollup, AccountRollup, Quote, OrderActionBuy, OrderActionSell, Account, ETClient, PlaceOrderDetail, PreviewOrderResponse, AccountRollupBackfill, BrokerCaller, LogHelper, TransactionImport, TradeHistoryRebuild, TradeRebuildReport } from 'lumostrade';
+import { Conductor, SCHClient, AccountImport, DataAccess, Order, OrderActionSellShort, OrderActionBuyToCover, Trade, TradeRollup, AccountRollup, Quote, OrderActionBuy, OrderActionSell, Account, ETClient, PlaceOrderDetail, PreviewOrderResponse, AccountRollupBackfill, BrokerCaller, LogHelper, TransactionImport, TradeHistoryRebuild, TradeRebuildReport, SymbolTransferHistoryBackfill, SymbolTransferBackfillReport } from 'lumostrade';
 import { ETClientExtended } from 'lumostrade/dist/Brokers/ETrade/ETClientExtended';
 import { OptionExpectedMove } from 'lumostrade';
 import { SimulateQuotes } from 'lumostrade/dist/Brokers/Simulator/SimulateQuotes';
@@ -74,11 +74,47 @@ async function rebuildTrades(args: string[]): Promise<void> {
   printRebuildReport(report);
 }
 
+function printSymbolTransferReport(report: SymbolTransferBackfillReport): void {
+  console.log('');
+  console.log(report.Applied ? '=== Symbol transfer backfill APPLIED ===' : '=== Symbol transfer backfill DRY RUN (nothing written) ===');
+  console.log('Account | OrderID | TxID | Date | Symbol | Transfer amount | Status');
+  for (const e of report.Entries) {
+    const status = e.AlreadyRecorded ? 'already recorded' : (report.Applied ? 'recorded' : 'would record');
+    console.log(`${e.AccountID} ${e.AccountName} | ${e.OrderID} | ${e.BrokerTransactionID} | ${e.Date.toISOString()} | ${e.Symbol} | ${formatAmount(e.Amount)} | ${status}`);
+  }
+  console.log('');
+  for (const b of report.Backfills) {
+    console.log(`${report.Applied ? 'Recalculated' : 'Would recalculate'} rollups for ${b.AccountID} ${b.AccountName} from ${b.FromDate.toISOString().substring(0, 10)}`);
+  }
+  if (report.Backfills.length === 0) {
+    console.log('Nothing to record.');
+  }
+}
+
+// Record symbol transfers imported before they were tracked in account history, then recalculate the
+// affected account rollups. Dry run unless --apply is passed.
+// Usage: backfill-symbol-transfers [--apply] [--account=<AccountID>]
+async function backfillSymbolTransfers(args: string[]): Promise<void> {
+  const apply = args.includes('--apply');
+  const accountArg = args.find(a => a.startsWith('--account='));
+  const accountId = accountArg ? parseInt(accountArg.substring('--account='.length), 10) : null;
+  if (accountArg && (accountId == null || isNaN(accountId))) {
+    throw new Error(`Invalid account: ${accountArg}`);
+  }
+
+  const report = await SymbolTransferHistoryBackfill.Backfill(apply, accountId);
+  printSymbolTransferReport(report);
+}
+
 async function main() {
 
   const [command, ...args] = process.argv.slice(2);
   if (command === 'rebuild-trades') {
     await rebuildTrades(args);
+    process.exit(0);
+  }
+  if (command === 'backfill-symbol-transfers') {
+    await backfillSymbolTransfers(args);
     process.exit(0);
   }
 

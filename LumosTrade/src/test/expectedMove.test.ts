@@ -59,6 +59,7 @@ describe('DataAccessBase.mapRowToExpectedMove (ExpiryDate interpreted as Eastern
     };
 
     const em: any = (DataAccessBase as any).mapRowToExpectedMove(row);
-    expect(em.ExpiryDate.toISOString()).toBe('2025-07-15T05:00:00.000Z');
+    // July is daylight time: midnight ET = 04:00 UTC
+    expect(em.ExpiryDate.toISOString()).toBe('2025-07-15T04:00:00.000Z');
   });
 });

@@ -5,13 +5,13 @@ type ExpectedMoveRow = {
   ExpiryType: string;
   ExpiryDate: string;
   CurrentPrice?: number | null;
-  IV: number;
-  ClosingPrice: number;
-  Delta: number;
-  OneSigmaHigh: number;
-  OneSigmaLow: number;
-  TwoSigmaHigh: number;
-  TwoSigmaLow: number;
+  IV: number | null;
+  ClosingPrice: number | null;
+  Delta: number | null;
+  OneSigmaHigh: number | null;
+  OneSigmaLow: number | null;
+  TwoSigmaHigh: number | null;
+  TwoSigmaLow: number | null;
   LastUpdated: string;
   QuoteLastUpdated?: string | null;
 };
@@ -148,12 +148,12 @@ const columns: ColumnConfig[] = [
   { key: 'ExpiryType', label: 'Expiry Type', dataType: 'string' },
   { key: 'ExpiryDate', label: 'Expiry Date', dataType: 'date', formatter: (row) => formatDate(row.ExpiryDate) },
   { key: 'CurrentPrice', label: 'Current Price', dataType: 'number', formatter: (row) => row.CurrentPrice != null ? formatCurrency(row.CurrentPrice) : '', isNumeric: true },
-  { key: 'OneSigmaHigh', label: 'Expected High', dataType: 'number', formatter: (row) => formatCurrency(row.OneSigmaHigh), isNumeric: true },
-  { key: 'OneSigmaLow', label: 'Expected Low', dataType: 'number', formatter: (row) => formatCurrency(row.OneSigmaLow), isNumeric: true },
-  { key: 'TwoSigmaHigh', label: '2σ High', dataType: 'number', formatter: (row) => formatCurrency(row.TwoSigmaHigh), isNumeric: true },
-  { key: 'TwoSigmaLow', label: '2σ Low', dataType: 'number', formatter: (row) => formatCurrency(row.TwoSigmaLow), isNumeric: true },
-  { key: 'IV', label: 'IV (%)', dataType: 'number', formatter: (row) => formatPercent(row.IV), isNumeric: true },
-  { key: 'ClosingPrice', label: 'Closing Price', dataType: 'number', formatter: (row) => formatCurrency(row.ClosingPrice), isNumeric: true },
+  { key: 'OneSigmaHigh', label: 'Expected High', dataType: 'number', formatter: (row) => row.OneSigmaHigh != null ? formatCurrency(row.OneSigmaHigh) : '—', isNumeric: true },
+  { key: 'OneSigmaLow', label: 'Expected Low', dataType: 'number', formatter: (row) => row.OneSigmaLow != null ? formatCurrency(row.OneSigmaLow) : '—', isNumeric: true },
+  { key: 'TwoSigmaHigh', label: '2σ High', dataType: 'number', formatter: (row) => row.TwoSigmaHigh != null ? formatCurrency(row.TwoSigmaHigh) : '—', isNumeric: true },
+  { key: 'TwoSigmaLow', label: '2σ Low', dataType: 'number', formatter: (row) => row.TwoSigmaLow != null ? formatCurrency(row.TwoSigmaLow) : '—', isNumeric: true },
+  { key: 'IV', label: 'IV (%)', dataType: 'number', formatter: (row) => row.IV != null ? formatPercent(row.IV) : '—', isNumeric: true },
+  { key: 'ClosingPrice', label: 'Closing Price', dataType: 'number', formatter: (row) => row.ClosingPrice != null ? formatCurrency(row.ClosingPrice) : '—', isNumeric: true },
   { key: 'LastUpdated', label: 'Last Updated', dataType: 'date', formatter: (row) => formatDateTime(row.LastUpdated) }
 ];
 
@@ -219,13 +219,13 @@ const renderTable = async () => {
             Symbol: sym,
             ExpiryType: '',
             ExpiryDate: '',
-            IV: 0,
-            ClosingPrice: 0,
-            Delta: 0,
-            OneSigmaHigh: 0,
-            OneSigmaLow: 0,
-            TwoSigmaHigh: 0,
-            TwoSigmaLow: 0,
+            IV: null,
+            ClosingPrice: null,
+            Delta: null,
+            OneSigmaHigh: null,
+            OneSigmaLow: null,
+            TwoSigmaHigh: null,
+            TwoSigmaLow: null,
             LastUpdated: ''
           });
         }
