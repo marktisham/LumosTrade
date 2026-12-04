@@ -127,26 +127,26 @@ describe('Trade.multiLeg - Open trades', () => {
     const orders3 = [...orders2, new Order(/* 3 */ 3, 1, AAPL_SYMBOL, new Date('2023-01-06T11:00:00Z'), new OrderActionBuy(), 20, 60, 1200, 4)];
     // Order: buy 20 @ 60
     const trade3 = Trade.CreateOpenTradeFromOrders(orders3, mockAccount(), mockQuote(65));
-    expect(trade3.AvgEntryPrice).toBeCloseTo(51.6667, 4); // (5000 + 1200) / 120
+    expect(trade3.AvgEntryPrice).toBeCloseTo(52.2222, 4); // open shares: (70*50 + 20*60) / 90
     expect(trade3.AvgExitPrice).toBe(55); // 1650 / 30
     // BreakEven = (6200 - 1650) / 90 = 50.555555...
     expect(trade3.BreakEvenPrice).toBeCloseTo(50.5555556, 4);
     expect(trade3.CurrentPrice).toBe(65); // quote
     expect(trade3.OpenQuantity).toBe(90); // 100 - 30 + 20
-    // Realized gain updated because avg entry changed
-    expect(trade3.RealizedGain).toBeCloseTo(100, 4); // 30 * (55 - 51.6667)
-    expect(trade3.UnrealizedGain).toBeCloseTo(1200, 4); // 90 * (65 - 51.6667)
-    expect(trade3.TotalGain).toBeCloseTo(1300, 4); // 100 + 1200
+    // Realized gain is fixed when realized: buying more doesn't change it
+    expect(trade3.RealizedGain).toBeCloseTo(150, 4); // 30 * (55 - 50)
+    expect(trade3.UnrealizedGain).toBeCloseTo(1150, 4); // 90 * (65 - 52.2222)
+    expect(trade3.TotalGain).toBeCloseTo(1300, 4); // 150 + 1150
     expect(trade3.WinningTrade).toBe(true); // TotalGain >= 0
 
     const orders4 = [...orders3, new Order(/* 4 */ 4, 1, AAPL_SYMBOL, new Date('2023-01-06T11:30:00Z'), new OrderActionSell(), 80, 70, 5600, 5)];
     // Order: sell 80 @ 70
     const trade4 = Trade.CreateOpenTradeFromOrders(orders4, mockAccount(), mockQuote(68));
-    expect(trade4.AvgEntryPrice).toBeCloseTo(51.6667, 4); // (5000 + 1200) / 120
+    expect(trade4.AvgEntryPrice).toBeCloseTo(52.2222, 4); // selling doesn't change the average cost
     expect(trade4.AvgExitPrice).toBeCloseTo(65.9090909, 4); // (1650 + 5600) / 110
-    expect(trade4.RealizedGain).toBeCloseTo(1566.6667, 3); // 110 * (65.9091 - 51.6667)
-    expect(trade4.UnrealizedGain).toBeCloseTo(163.3333, 4); // 10 * (68 - 51.6667)
-    expect(trade4.TotalGain).toBeCloseTo(1730, 3); // 1566.6667 + 163.3333
+    expect(trade4.RealizedGain).toBeCloseTo(1572.2222, 3); // 150 + 80 * (70 - 52.2222)
+    expect(trade4.UnrealizedGain).toBeCloseTo(157.7778, 4); // 10 * (68 - 52.2222)
+    expect(trade4.TotalGain).toBeCloseTo(1730, 3); // 1572.2222 + 157.7778
     expect(trade4.WinningTrade).toBe(true); // TotalGain >= 0
     expect(trade4.OpenQuantity).toBe(10); // 90 - 80
     expect(trade4.BreakEvenPrice).toBeCloseTo(0, 4); // house money -> zero break-even
@@ -182,30 +182,30 @@ describe('Trade.multiLeg - Open trades', () => {
     const orders3 = [...orders2, new Order(/* 3 */ 13, 1, AAPL_SYMBOL, new Date('2023-02-06T11:00:00Z'), new OrderActionBuy(), 20, 62, 1240, 4)];
     // Order: buy 20 @ 62
     const t3 = Trade.CreateOpenTradeFromOrders(orders3, mockAccount(), mockQuote(56));
-    expect(t3.AvgEntryPrice).toBeCloseTo(60.3333, 4); // (6000 + 1240) / 120
+    expect(t3.AvgEntryPrice).toBeCloseTo(60.4444, 4); // open shares: (70*60 + 20*62) / 90
     expect(t3.AvgExitPrice).toBeCloseTo(55, 4); // 1650 / 30
     // BreakEven = (7240 - 1650) / 90 = 62.111111
     expect(t3.BreakEvenPrice).toBeCloseTo(62.111111, 4);
     expect(t3.CurrentPrice).toBe(56); // quote
     expect(t3.OpenQuantity).toBe(90); // 100 - 30 + 20
-    // realized = 30 * (55 - 60.3333) = -160
-    expect(t3.RealizedGain).toBeCloseTo(-160, 4);
-    // unrealized = 90 * (56 - 60.3333) = -390
-    expect(t3.UnrealizedGain).toBeCloseTo(-390, 4);
-    // total = -160 + -390 = -550
+    // realized = 30 * (55 - 60) = -150, unchanged by the later buy
+    expect(t3.RealizedGain).toBeCloseTo(-150, 4);
+    // unrealized = 90 * (56 - 60.4444) = -400
+    expect(t3.UnrealizedGain).toBeCloseTo(-400, 4);
+    // total = -150 + -400 = -550
     expect(t3.TotalGain).toBeCloseTo(-550, 3);
     expect(t3.WinningTrade).toBe(false); // TotalGain < 0
 
     const orders4 = [...orders3, new Order(/* 4 */ 14, 1, AAPL_SYMBOL, new Date('2023-02-06T11:30:00Z'), new OrderActionSell(), 80, 56, 4480, 5)];
     // Order: sell 80 @ 56
     const t4 = Trade.CreateOpenTradeFromOrders(orders4, mockAccount(), mockQuote(54));
-    expect(t4.AvgEntryPrice).toBeCloseTo(60.3333, 4); // (6000 + 1240) / 120
+    expect(t4.AvgEntryPrice).toBeCloseTo(60.4444, 4); // selling doesn't change the average cost
     // avgExit = (30*55 + 80*56) / 110 = 55.7272727...
     expect(t4.AvgExitPrice).toBeCloseTo(55.7272727, 4);
-    // realized = 110 * (55.7272727 - 60.3333) = -506.6667
-    expect(t4.RealizedGain).toBeCloseTo(-506.6667, 4);
-    expect(t4.UnrealizedGain).toBeCloseTo(-63.3333, 4); // 10*(54 - 60.3333)
-    expect(t4.TotalGain).toBeCloseTo(-570, 3); // -506.6667 + -63.3333
+    // realized = -150 + 80 * (56 - 60.4444) = -505.5556
+    expect(t4.RealizedGain).toBeCloseTo(-505.5556, 4);
+    expect(t4.UnrealizedGain).toBeCloseTo(-64.4444, 4); // 10*(54 - 60.4444)
+    expect(t4.TotalGain).toBeCloseTo(-570, 3); // -505.5556 + -64.4444
     expect(t4.OpenQuantity).toBe(10); // 90 - 80
     expect(t4.WinningTrade).toBe(false); // TotalGain < 0
     // tradeCost = entries(7240) - exits(6130) = 1110 -> breakEven = 1110/10 = 111
@@ -241,23 +241,23 @@ describe('Trade.multiLeg - Open trades', () => {
     const o3 = [...o2, new Order(/* 3 */ 23, 1, AAPL_SYMBOL, new Date('2023-03-06T11:00:00Z'), new OrderActionSellShort(), 40, 95, 3800, 4)];
     const s3 = Trade.CreateOpenTradeFromOrders(o3, mockAccount(), mockQuote(90));
     // Order: sell 40 @ 95
-    expect(s3.AvgEntryPrice).toBeCloseTo(98.3333, 4); // (8000 + 3800) / 120
+    expect(s3.AvgEntryPrice).toBeCloseTo(97.1429, 4); // open short: (30*100 + 40*95) / 70
     expect(s3.AvgExitPrice).toBeCloseTo(90, 4); // 4500 / 50
     expect(s3.OpenQuantity).toBe(-70); // -30 - 40
-    expect(s3.RealizedGain).toBeCloseTo(416.6667, 4); // 50*(100 - 98.3333?) -> 50*(90 - 98.3333)*-1 = 416.6667
-    expect(s3.UnrealizedGain).toBeCloseTo(583.3333, 4); // 70*(90 - 98.3333)*-1
-    expect(s3.TotalGain).toBeCloseTo(1000, 3); // ~416.6667 + 583.3333
+    expect(s3.RealizedGain).toBeCloseTo(500, 4); // 50*(90 - 100)*-1, unchanged by the later short
+    expect(s3.UnrealizedGain).toBeCloseTo(500, 4); // 70*(90 - 97.1429)*-1
+    expect(s3.TotalGain).toBeCloseTo(1000, 3); // 500 + 500
     expect(s3.CurrentPrice).toBe(90); // quote
     expect(s3.WinningTrade).toBe(true); // TotalGain >= 0
 
     const o4 = [...o3, new Order(/* 4 */ 24, 1, AAPL_SYMBOL, new Date('2023-03-06T11:30:00Z'), new OrderActionBuyToCover(), 60, 88, 5280, 5)];
     const s4 = Trade.CreateOpenTradeFromOrders(o4, mockAccount(), mockQuote(85));
     // Order: cover 60 @ 88
-    expect(s4.AvgEntryPrice).toBeCloseTo(98.3333, 4); // (8000 + 3800) / 120
+    expect(s4.AvgEntryPrice).toBeCloseTo(97.1429, 4); // covering doesn't change the average
     expect(s4.AvgExitPrice).toBeCloseTo(88.9090909, 4); // (50*90 + 60*88) / 110
-    expect(s4.RealizedGain).toBeCloseTo(1036.6667, 3); // 110*(98.3333 - 88.9091)
-    expect(s4.UnrealizedGain).toBeCloseTo(133.3333, 3); // -10*(85 - 98.3333) * -1
-    expect(s4.TotalGain).toBeCloseTo(1170, 3); // 1036.6667 + 133.3333
+    expect(s4.RealizedGain).toBeCloseTo(1048.5714, 3); // 500 + 60*(88 - 97.1429)*-1
+    expect(s4.UnrealizedGain).toBeCloseTo(121.4286, 3); // 10*(85 - 97.1429)*-1
+    expect(s4.TotalGain).toBeCloseTo(1170, 3); // 1048.5714 + 121.4286
     expect(s4.CurrentPrice).toBe(85); // quote
     expect(s4.OpenQuantity).toBe(-10); // -70 + 60
     expect(s4.WinningTrade).toBe(true); // TotalGain >= 0

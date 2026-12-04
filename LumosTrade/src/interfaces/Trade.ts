@@ -183,6 +183,12 @@ export class Trade {
     let totalEntryCost = 0;
     let totalExitProceeds = 0;
     let tradeCost = 0;
+    // Average cost method: the cost of the shares still open. A buy adds its cost; an exit realizes its gain
+    // against the average cost at that moment and removes that share of the cost. So a gain is fixed when it is
+    // realized, and buying more later doesn't change it.
+    let openCostQty = 0;
+    let openCost = 0;
+    let realizedGain = 0;
 
     trade.TotalFees = 0;
     trade.LargestRisk = 0;
@@ -207,6 +213,8 @@ export class Trade {
         // For long trades: add to OpenQuantity; for short trades: subtract (making it more negative)
         trade.OpenQuantity += order.Quantity * directionMultiplier;
         tradeCost += Math.abs(order.OrderAmount);
+        openCostQty += order.Quantity;
+        openCost += order.Quantity * order.ExecutedPrice;
       } 
       // Track exit orders (Sells for Long / Buys for Short)
       else if((trade.LongTrade && order.Action.IsSell()) || (!trade.LongTrade && order.Action.IsBuyToCover())) {
@@ -215,6 +223,10 @@ export class Trade {
         // For long trades: subtract from OpenQuantity; for short trades: add (making it less negative)
         trade.OpenQuantity -= order.Quantity * directionMultiplier;
         tradeCost -= Math.abs(order.OrderAmount);
+        const avgCost = openCostQty > 0 ? openCost / openCostQty : 0;
+        realizedGain += order.Quantity * (order.ExecutedPrice - avgCost) * directionMultiplier;
+        openCostQty -= order.Quantity;
+        openCost -= order.Quantity * avgCost;
       }
 
       trade.TotalFees += order.Fees;
@@ -236,23 +248,22 @@ export class Trade {
     }
 
     // Calculate derived metrics
-    // Average Entry Price
-    trade.AvgEntryPrice = totalEnteredQty > 0 ? totalEntryCost / totalEnteredQty : 0;
+    // Average Entry Price: for an open trade, the average cost of the shares still open, which the unrealized gain
+    // is measured from (also in DataAccess.UpdateOpenTradesWithLatestQuotes). It equals the average of all entries
+    // unless shares were added after a partial exit. For a closed trade, the average of all entries.
+    const isOpen = Math.abs(trade.OpenQuantity) > 0;
+    trade.AvgEntryPrice = isOpen && openCostQty > 0
+      ? openCost / openCostQty
+      : (totalEnteredQty > 0 ? totalEntryCost / totalEnteredQty : 0);
 
     // Average Exit Price (only if we have exits)
     trade.AvgExitPrice = totalExitedQty > 0 ? totalExitProceeds / totalExitedQty : null;
 
-    // Realized Gain calculation
-    // For a fully or partially closed position, this is the gain from the exited quantity
-    if (totalExitedQty > 0 && trade.AvgExitPrice !== null) {
-      // Use the formula: Total_Exited_Qty * (Average_Exit_Price - Average_Entry_Price) * Direction_Multiplier
-      trade.RealizedGain = totalExitedQty * (trade.AvgExitPrice - trade.AvgEntryPrice) * directionMultiplier;
-    } else {
-      trade.RealizedGain = 0;
-    }
+    // Realized Gain: the gain on each exit against the average cost when it happened
+    trade.RealizedGain = totalExitedQty > 0 ? realizedGain : 0;
 
     // Unrealized Gain: Current_Open_Qty * (Current_Market_Price - Average_Entry_Price) * Direction_Multiplier
-    if (currentPrice !== null && Math.abs(trade.OpenQuantity) > 0) {
+    if (currentPrice !== null && isOpen) {
       trade.UnrealizedGain = Math.abs(trade.OpenQuantity) * (currentPrice - trade.AvgEntryPrice) * directionMultiplier;
     } else {
       trade.UnrealizedGain = null;

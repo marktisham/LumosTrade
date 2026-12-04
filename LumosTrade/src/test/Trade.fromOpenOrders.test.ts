@@ -824,10 +824,12 @@ describe('Trade.CreateFromOpenOrders', () => {
     expect(trade.TotalGain).toBe(-150);
     expect(trade.TotalGainPct).toBe(-0.75);
     expect(trade.WinningTrade).toBe(false);
-    expect(trade.AvgEntryPrice).toBeCloseTo(16.6667, 4);
+    // Average cost of the open shares: 5 left from the first buy at 20, plus 5 bought at 10
+    expect(trade.AvgEntryPrice).toBeCloseTo(15, 4);
     expect(trade.AvgExitPrice).toBe(15);
-    expect(trade.RealizedGain).toBeCloseTo(-8.3333, 4);
-    expect(trade.UnrealizedGain).toBeCloseTo(-141.6667, 4);
+    // Sold 5 at 15 against an average cost of 20; the later buy doesn't change it
+    expect(trade.RealizedGain).toBeCloseTo(-25, 4);
+    expect(trade.UnrealizedGain).toBeCloseTo(-125, 4);
   });
 
   it('should handle an open trade with 3 orders, loser. With quote. (short)', () => {
@@ -883,10 +885,12 @@ describe('Trade.CreateFromOpenOrders', () => {
     expect(trade.TotalGain).toBe(-250);
     expect(trade.TotalGainPct).toBe(-1.25);
     expect(trade.WinningTrade).toBe(false);
-    expect(trade.AvgEntryPrice).toBeCloseTo(18.3333, 4);
+    // Average cost of the open short: 5 left from the first short at 20, plus 5 shorted at 15
+    expect(trade.AvgEntryPrice).toBeCloseTo(17.5, 4);
     expect(trade.AvgExitPrice).toBe(25);
-    expect(trade.RealizedGain).toBeCloseTo(-33.3333, 4);
-    expect(trade.UnrealizedGain).toBeCloseTo(-216.6667, 4);
+    // Covered 5 at 25 against an average of 20; the later short doesn't change it
+    expect(trade.RealizedGain).toBeCloseTo(-25, 4);
+    expect(trade.UnrealizedGain).toBeCloseTo(-225, 4);
   });
 
   it('should not allow an open trade to start with a sell', () => {
