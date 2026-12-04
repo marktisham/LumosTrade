@@ -26,7 +26,7 @@ export class PlaceOrderHelper {
 
       // First get latest order status from broker before attemting to reprocess
       await this.RefreshOrderStatus();  
-      const orders = (await DataAccess.GetAllPlaceOrders()).filter(o => this.AllowReprocess(o.Status));
+      const orders = (await DataAccess.GetAllPlaceOrders()).filter(o => this.AllowReprocess(o));
       if (!orders || orders.length === 0) {
         console.log('No pending PlaceOrders to process.');
         return;
@@ -173,12 +173,16 @@ export class PlaceOrderHelper {
   }
 
   /**
-   * Return true if an order with the given status should be reprocessed.
-   * Orders with status OPEN, EXECUTED, or INDIVIDUAL_FILLS should NOT be reprocessed.
+   * Return true if an order should be placed (again) with the broker: it was never placed, or the broker has
+   * confirmed it is no longer live (cancelled, expired or rejected). Any other order may still fill, so placing
+   * it again could leave two live orders: one that is open or partly filled, one whose cancel is still pending
+   * (CANCEL_REQUESTED), or one that was placed but whose status the broker didn't report in a form we know.
    */
-  private static AllowReprocess(status?: OrderStatus | null): boolean {
-    if (status == null) return true;
-    return !(status === OrderStatus.OPEN || status === OrderStatus.EXECUTED || status === OrderStatus.INDIVIDUAL_FILLS);
+  public static AllowReprocess(order: Pick<PlaceOrder, 'Status' | 'BrokerOrderID'>): boolean {
+    if (order.Status == null) {
+      return order.BrokerOrderID == null;
+    }
+    return order.Status === OrderStatus.CANCELLED || order.Status === OrderStatus.EXPIRED || order.Status === OrderStatus.REJECTED;
   }
 
   /**

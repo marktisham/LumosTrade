@@ -184,7 +184,8 @@ const saveEditOrder = async (row: HTMLElement): Promise<void> => {
   // If order is OPEN, warn the user that saving will cancel open broker orders
   const statusCell = row.querySelector('.order-status');
   const status = statusCell?.textContent?.trim().toUpperCase();
-  if (status === 'OPEN') {
+  // An open or partly filled order is still live at the broker and has to be cancelled before it changes
+  if (status === 'OPEN' || status === 'INDIVIDUAL_FILLS') {
     // Show confirmation modal
     const symbol = (row.querySelector('.order-symbol')?.textContent || '').trim();
     const messageEl = document.getElementById('place-orders-modify-message');
@@ -253,7 +254,7 @@ const performSaveEditOrder = async (orderId: number, price: number, quantity: nu
 
   } catch (error) {
     console.error('Error updating order:', error);
-    showErrorModal('Failed to update order');
+    showErrorModal(error instanceof Error && error.message ? error.message : 'Failed to update order');
   } finally {
     if (row) row.removeAttribute('data-saving');
   }
@@ -431,7 +432,7 @@ const attachHandlersToRow = (row: HTMLElement): void => {
         try {
           await deleteOrder(id);
         } catch (error) {
-          showErrorModal('Failed to delete order');
+          showErrorModal(error instanceof Error && error.message ? error.message : 'Failed to delete order');
         } finally {
           (window as any)._pendingDeleteOrderId = null;
           const modalEl = document.getElementById('placeOrdersDeleteModal');
