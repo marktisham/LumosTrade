@@ -776,7 +776,7 @@ const renderChart = (container: HTMLElement, tradeHistory: TradeHistoryRow[], ch
         case 3: // Monthly
           return date.toLocaleDateString('en-US', { timeZone: 'America/New_York', year: 'numeric', month: 'long' });
         case 2: // Weekly
-          return 'Week of ' + date.toLocaleDateString('en-US', { timeZone: 'America/New_York', month: 'short', day: 'numeric', year: 'numeric' });
+          return 'Week ending ' + date.toLocaleDateString('en-US', { timeZone: 'America/New_York', month: 'short', day: 'numeric', year: 'numeric' });
         case 1: // Daily
         default:
           return date.toLocaleDateString('en-US', { timeZone: 'America/New_York', month: 'short', day: 'numeric', year: 'numeric' });
@@ -1349,7 +1349,7 @@ const renderChart = (container: HTMLElement, tradeHistory: TradeHistoryRow[], ch
         case 3: // Monthly
           return date.toLocaleDateString('en-US', { timeZone: 'America/New_York', year: 'numeric', month: 'long' });
         case 2: // Weekly
-          return 'Week of ' + date.toLocaleDateString('en-US', { timeZone: 'America/New_York', month: 'short', day: 'numeric', year: 'numeric' });
+          return 'Week ending ' + date.toLocaleDateString('en-US', { timeZone: 'America/New_York', month: 'short', day: 'numeric', year: 'numeric' });
         case 1: // Daily
         default:
           return date.toLocaleDateString('en-US', { timeZone: 'America/New_York', month: 'short', day: 'numeric', year: 'numeric' });
@@ -2679,6 +2679,8 @@ const initializeDateRangeDropdown = () => {
   });
 };
 
+// Each load gets a number; a response is shown only if no newer load started meanwhile.
+let loadSequence = 0;
 const loadTradeHistoryData = async (
   periodEnd?: string,
   rollupPeriod: RollupPeriod = 1,
@@ -2688,6 +2690,7 @@ const loadTradeHistoryData = async (
   operation?: 'previous' | 'next',
   groupBy: 'symbol' | 'symbolGroup' = 'symbol'
 ) => {
+  const sequence = ++loadSequence;
   const mountPoint = document.querySelector('[data-tradeHistory-table-root]') as HTMLElement;
   if (!mountPoint) {
     console.error('[tradeHistoryClient] Mount point not found');
@@ -2751,6 +2754,7 @@ const loadTradeHistoryData = async (
       currentBrokerId,
       groupBy
     );
+    if (sequence !== loadSequence) { if (loadingTimer) clearTimeout(loadingTimer); return; }
 
     // Preserve any server-provided quotes timestamp for later display
     (mountPoint as any).__serverQuotesAsOf = (data as any).quotesAsOf ?? null;
@@ -2840,6 +2844,7 @@ const loadTradeHistoryData = async (
       }
     }
   } catch (error) {
+    if (sequence !== loadSequence) { if (loadingTimer) clearTimeout(loadingTimer); return; }
     console.error('[tradeHistoryClient] Error loading trade history:', error);
     if (loadingTimer) { clearTimeout(loadingTimer); loadingTimer = null; }
     mountPoint.innerHTML = `

@@ -2561,7 +2561,10 @@ const initializeTradesTable = (mountPoint: HTMLElement) => {
     }
   };
 
+  // Each load gets a number; a response is shown only if no newer load started meanwhile.
+  let loadSequence = 0;
   const load = async (sortOverride?: SortState) => {
+    const sequence = ++loadSequence;
     const sortToUse = sortOverride ?? state.sort ?? DEFAULT_SORT;
     state.sort = sortToUse;
     let loadingTimer: number | null = window.setTimeout(() => setLoadingState(mountPoint), 250);
@@ -2578,6 +2581,7 @@ const initializeTradesTable = (mountPoint: HTMLElement) => {
         state.closedState,
         state.groupBy
       );
+      if (sequence !== loadSequence) { if (loadingTimer) clearTimeout(loadingTimer); return; }
       
       if (loadingTimer) { clearTimeout(loadingTimer); loadingTimer = null; }
       state.trades = data.trades;
@@ -2640,6 +2644,7 @@ const initializeTradesTable = (mountPoint: HTMLElement) => {
       
       setTimeout(() => initDateRangeDropdown(), 0);
     } catch (error) {
+      if (sequence !== loadSequence) { if (loadingTimer) clearTimeout(loadingTimer); return; }
       if (loadingTimer) { clearTimeout(loadingTimer); loadingTimer = null; }
       console.error('[tradesClient] Failed to render trades table', error);
       renderError(mountPoint, 'Unable to load trades right now. Please try again later.');

@@ -1727,7 +1727,10 @@ const setLoadingState = (mountPoint: HTMLElement, message: string = 'Loading acc
   `;
 };
 
+// Each load gets a number; a response is shown only if no newer load started meanwhile.
+let loadSequence = 0;
 const loadAccountsData = async (periodEnd?: string, rollupPeriod?: RollupPeriod, operation?: 'previous' | 'next') => {
+  const sequence = ++loadSequence;
   const mountPoint = document.querySelector('[data-accounts-table-root]') as HTMLElement;
   if (!mountPoint) {
     console.error('[accountsClient] Mount point not found');
@@ -1739,6 +1742,7 @@ const loadAccountsData = async (periodEnd?: string, rollupPeriod?: RollupPeriod,
   try {
     const effectiveRollup = (typeof rollupPeriod !== 'undefined' && rollupPeriod !== null) ? rollupPeriod : currentRollupPeriod;
     const data = await fetchAccountsData(currentSortState, periodEnd, effectiveRollup, operation);
+    if (sequence !== loadSequence) { if (loadingTimer) clearTimeout(loadingTimer); return; }
     // Map server sort key back to client key
     const serverKey = String(data.sort.key);
     const sortKey = serverKey === 'Broker' ? 'BrokerName' : serverKey;
@@ -1773,6 +1777,7 @@ const loadAccountsData = async (periodEnd?: string, rollupPeriod?: RollupPeriod,
 
     if (loadingTimer) { clearTimeout(loadingTimer); loadingTimer = null; }
   } catch (error) {
+    if (sequence !== loadSequence) { if (loadingTimer) clearTimeout(loadingTimer); return; }
     console.error('[accountsClient] Error loading accounts:', error);
     if (loadingTimer) { clearTimeout(loadingTimer); loadingTimer = null; }
     mountPoint.innerHTML = `

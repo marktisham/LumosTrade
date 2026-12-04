@@ -19,13 +19,13 @@ export type ExpectedMoveRow = {
   ExpiryType: string;
   ExpiryDate: string;
   CurrentPrice?: number | null;
-  IV: number;
-  ClosingPrice: number;
-  Delta: number;
-  OneSigmaHigh: number;
-  OneSigmaLow: number;
-  TwoSigmaHigh: number;
-  TwoSigmaLow: number;
+  IV: number | null;
+  ClosingPrice: number | null;
+  Delta: number | null;
+  OneSigmaHigh: number | null;
+  OneSigmaLow: number | null;
+  TwoSigmaHigh: number | null;
+  TwoSigmaLow: number | null;
   LastUpdated: string;
   QuoteLastUpdated?: Date | null;
 };
@@ -904,13 +904,13 @@ export class AppDataAccess extends DataAccessBase {
         ExpiryType: row.ExpiryType || '',
         ExpiryDate: row.ExpiryDate ? new Date(row.ExpiryDate).toISOString().split('T')[0] : '',
         CurrentPrice: row.CurrentPrice != null ? parseFloat(row.CurrentPrice) : null,
-        IV: row.IV ? parseFloat(row.IV) : 0,
-        ClosingPrice: row.ClosingPrice ? parseFloat(row.ClosingPrice) : 0,
-        Delta: row.Delta ? parseFloat(row.Delta) : 0,
-        OneSigmaHigh: row.OneSigmaHigh ? parseFloat(row.OneSigmaHigh) : 0,
-        OneSigmaLow: row.OneSigmaLow ? parseFloat(row.OneSigmaLow) : 0,
-        TwoSigmaHigh: row.TwoSigmaHigh ? parseFloat(row.TwoSigmaHigh) : 0,
-        TwoSigmaLow: row.TwoSigmaLow ? parseFloat(row.TwoSigmaLow) : 0,
+        IV: row.IV != null ? parseFloat(row.IV) : null,
+        ClosingPrice: row.ClosingPrice != null ? parseFloat(row.ClosingPrice) : null,
+        Delta: row.Delta != null ? parseFloat(row.Delta) : null,
+        OneSigmaHigh: row.OneSigmaHigh != null ? parseFloat(row.OneSigmaHigh) : null,
+        OneSigmaLow: row.OneSigmaLow != null ? parseFloat(row.OneSigmaLow) : null,
+        TwoSigmaHigh: row.TwoSigmaHigh != null ? parseFloat(row.TwoSigmaHigh) : null,
+        TwoSigmaLow: row.TwoSigmaLow != null ? parseFloat(row.TwoSigmaLow) : null,
         LastUpdated: row.LastUpdated ? new Date(row.LastUpdated).toISOString() : '',
         QuoteLastUpdated: row.QuoteLastUpdated ? new Date(row.QuoteLastUpdated) : null
       }));

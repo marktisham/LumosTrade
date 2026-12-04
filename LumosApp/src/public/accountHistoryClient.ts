@@ -119,13 +119,13 @@ const formatDateForRollup = (value: string | Date, rollupPeriod: RollupPeriod): 
       day: 'numeric'
     });
   } else if (rollupPeriod === 'weekly') {
-    // Weekly: show "Week of [date]"
-    const weekStart = date.toLocaleDateString(undefined, {
+    // Weekly: PeriodEnd is the week's last day, so show "Week ending [date]"
+    const weekEnd = date.toLocaleDateString(undefined, {
       year: 'numeric',
       month: 'short',
       day: 'numeric'
     });
-    return `Week of ${weekStart}`;
+    return `Week ending ${weekEnd}`;
   } else {
     // Monthly: show "Month Year" (e.g., "Jan 2024")
     return date.toLocaleDateString(undefined, {
@@ -1186,7 +1186,10 @@ function sortAccountOptions() {
   rest.forEach(o => accountSelect.appendChild(o));
 }
 
+// Each load gets a number; a response is shown only if no newer load started meanwhile.
+let loadSequence = 0;
 const loadAccountHistoryData = async (accountId: number | null) => {
+  const sequence = ++loadSequence;
   const mountPoint = document.querySelector('[data-account-history-table-root]') as HTMLElement;
   if (!mountPoint) {
     console.error('[accountHistoryClient] Mount point not found');
@@ -1197,6 +1200,7 @@ const loadAccountHistoryData = async (accountId: number | null) => {
 
   try {
     const data = await fetchAccountHistoryData(currentSortState, accountId);
+    if (sequence !== loadSequence) { if (loadingTimer) clearTimeout(loadingTimer); return; }
     currentSortState = data.sort as SortState;
     
     
@@ -1220,6 +1224,7 @@ const loadAccountHistoryData = async (accountId: number | null) => {
       data.asOf
     );
   } catch (error) {
+    if (sequence !== loadSequence) { if (loadingTimer) clearTimeout(loadingTimer); return; }
     console.error('[accountHistoryClient] Error loading account history:', error);
     if (loadingTimer) { 
       clearTimeout(loadingTimer); 
