@@ -72,6 +72,7 @@ export class TradeHistoryRebuild {
 
   private static readonly AMOUNT_TOLERANCE = 0.005;
   private static readonly PCT_TOLERANCE = 0.00005;
+  private static readonly FLOAT_EPSILON = 1e-9;
   private static readonly PCT_LIMIT = 9999.9999;
   private static readonly SPLIT_RATIO_TOLERANCE = 0.01;
   private static readonly MAX_SPLIT_RATIO = 50;
@@ -368,7 +369,9 @@ export class TradeHistoryRebuild {
   private static differs(a: number | null | undefined, b: number | null | undefined, tolerance: number): boolean {
     if (a == null && b == null) return false;
     if (a == null || b == null) return true;
-    return Math.abs(a - b) > tolerance;
+    // Stored values are rounded to four decimals, so a difference of exactly the tolerance is rounding, but
+    // floating point can make it a hair larger (41.4986 - 41.49855 > 0.00005). Allow for that.
+    return Math.abs(a - b) > tolerance + this.FLOAT_EPSILON;
   }
 
   private static amountTolerance(quantity: number | null | undefined): number {

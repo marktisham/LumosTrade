@@ -1,5 +1,15 @@
 import { Router, Request, Response } from 'express';
-import { AccountImport, Conductor, OptionExpectedMove, BrokerCaller, PlaceOrderHelper, ErrorHelper, LogHelper } from 'lumostrade';
+import { AccountImport, Conductor, OptionExpectedMove, BrokerCaller, PlaceOrderHelper, ErrorHelper, LogHelper, DataHealthCheck } from 'lumostrade';
+
+/** Run the data health check, which logs any issues it finds. Its own failure never fails the caller. */
+async function runDataHealthCheck(): Promise<number | null> {
+  try {
+    return (await DataHealthCheck.RunAndReport()).length;
+  } catch (error) {
+    ErrorHelper.LogErrorForGCP(error, 'Data health check failed');
+    return null;
+  }
+}
 
 const router: Router = Router();
 
@@ -16,6 +26,8 @@ router.get('/', async (req: Request, res: Response) => {
         // Throttle broker load so the cron job has a higher chance of running
         // successfully without hitting broker API rate limits.
         const conductorError = await Conductor.RefreshTheWorld(false, 5);
+        // Check the data the refresh just wrote; issues are logged as errors
+        await runDataHealthCheck();
         const failureMessage = conductorError.FormatFailures();
         if (failureMessage) {
           ErrorHelper.LogErrorForGCP(new Error(`Broker refresh completed with failures: ${failureMessage}`), 'Broker refresh completed with failures');
@@ -23,6 +35,16 @@ router.get('/', async (req: Request, res: Response) => {
           return res.status(500).json({ success: false, message: failureMessage });
         }
         return res.status(200).json({ success: true, message: 'Broker data refreshed successfully' });
+
+      case 'dataCheck': {
+        // Run the data health check on its own; issues are logged as errors and listed here
+        const issues = await DataHealthCheck.Run();
+        const report = DataHealthCheck.FormatIssues(issues);
+        if (report) {
+          ErrorHelper.LogErrorForGCP(new Error(report), 'DataHealthCheck');
+        }
+        return res.status(200).json({ success: true, issues: issues.length, message: report ?? 'No data issues found' });
+      }
 
       case 'expectedMoves':
         // Update expected moves for registered symbols

@@ -12,7 +12,21 @@ let account: Account;
 const RUN_INTEGRATION = process.env.LUMOS_INTEGRATION_TESTS === '1';
 const describeIntegration = RUN_INTEGRATION ? describe : describe.skip;
 
+/** Refuse to write test data anywhere but a development database. */
+function assertDevelopmentDatabase(): void {
+  const environment = process.env.LUMOS_ENVIRONMENT ?? '';
+  const target = `${process.env.PROJECT_ID ?? ''} ${process.env.SQL_INSTANCE ?? ''}`;
+  if (environment !== 'development' || /prod|demo/i.test(target)) {
+    throw new Error(`Integration tests write to the database and run only against development. ` +
+      `LUMOS_ENVIRONMENT=${environment || '(not set)'}, target: ${target.trim() || '(not set)'}. ` +
+      `Load config/development.expanded.env first.`);
+  }
+}
+
 if (RUN_INTEGRATION) {
+  // Checked before any connection is made
+  assertDevelopmentDatabase();
+
   beforeAll(async () => {
     account = await DataAccess.EnsureTestAccount(TEST_ACCOUNT_ID);
     if (!account.Closed) {

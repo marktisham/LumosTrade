@@ -1,9 +1,11 @@
 import { AppDataAccess } from '../database/AppDataAccess';
-import { DataAccess } from 'lumostrade';
+import { DataAccess, BrokerManager } from 'lumostrade';
 
 export async function getPlaceOrdersData() {
   try {
-    const accounts = await DataAccess.GetAccounts();
+    // Mark the accounts whose broker Lumos can place orders with; the page offers only those
+    const placingBrokerIds = new Set(BrokerManager.GetBrokerClients().filter(b => b.SupportsPlacingOrders()).map(b => b.GetBrokerID()));
+    const accounts = (await DataAccess.GetAccounts()).map(a => ({ ...a, CanPlaceOrders: placingBrokerIds.has((a as any).BrokerID) }));
     return {
       title: 'Place Orders',
       accounts: accounts

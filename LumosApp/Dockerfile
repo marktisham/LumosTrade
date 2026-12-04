@@ -1,5 +1,5 @@
 # Use official Node.js LTS image
-FROM node:18-slim
+FROM node:22-slim
 
 # Create app directory
 WORKDIR /app
@@ -28,12 +28,12 @@ COPY ${LUMOSTRADE_DIR}/config ./LumosTrade/config
 
 # Install production dependencies for LumosTrade
 WORKDIR /app/LumosTrade
-RUN npm install --only=production --no-audit --no-fund
+RUN npm install --omit=dev --no-audit --no-fund
 
 # Install production dependencies for LumosApp. npm will resolve the local
 # dependency to ../LumosTrade because that folder exists in the image.
 WORKDIR /app/LumosApp
-RUN npm install --only=production --no-audit --no-fund
+RUN npm install --omit=dev --no-audit --no-fund
 
 # Expose the port Cloud Run expects by default
 ENV PORT=8080

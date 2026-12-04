@@ -16,7 +16,7 @@
  * limitations under the License.
  */
 
-import { Conductor, SCHClient, AccountImport, DataAccess, Order, OrderActionSellShort, OrderActionBuyToCover, Trade, TradeRollup, AccountRollup, Quote, OrderActionBuy, OrderActionSell, Account, ETClient, PlaceOrderDetail, PreviewOrderResponse, AccountRollupBackfill, BrokerCaller, LogHelper, TransactionImport, TradeHistoryRebuild, TradeRebuildReport, SymbolTransferHistoryBackfill, SymbolTransferBackfillReport } from 'lumostrade';
+import { Conductor, SCHClient, AccountImport, DataAccess, Order, OrderActionSellShort, OrderActionBuyToCover, Trade, TradeRollup, AccountRollup, Quote, OrderActionBuy, OrderActionSell, Account, ETClient, PlaceOrderDetail, PreviewOrderResponse, AccountRollupBackfill, BrokerCaller, LogHelper, TransactionImport, TradeHistoryRebuild, TradeRebuildReport, SymbolTransferHistoryBackfill, SymbolTransferBackfillReport, DataHealthCheck } from 'lumostrade';
 import { ETClientExtended } from 'lumostrade/dist/Brokers/ETrade/ETClientExtended';
 import { OptionExpectedMove } from 'lumostrade';
 import { SimulateQuotes } from 'lumostrade/dist/Brokers/Simulator/SimulateQuotes';
@@ -106,11 +106,48 @@ async function backfillSymbolTransfers(args: string[]): Promise<void> {
   printSymbolTransferReport(report);
 }
 
+// Run the data health check and print what it finds. Read-only.
+// Usage: data-check
+async function dataCheck(): Promise<void> {
+  const report = DataHealthCheck.FormatIssues(await DataHealthCheck.Run());
+  console.log(report ?? 'No data issues found.');
+}
+
+// List orders left out of trade results (IncompleteTrade), by account and symbol, most recent first. Read-only.
+// Usage: incomplete-trades [--account=<AccountID>]
+async function incompleteTrades(args: string[]): Promise<void> {
+  const accountArg = args.find(a => a.startsWith('--account='));
+  const accountId = accountArg ? parseInt(accountArg.substring('--account='.length), 10) : null;
+  if (accountArg && (accountId == null || isNaN(accountId))) {
+    throw new Error(`Invalid account: ${accountArg}`);
+  }
+  const rows = await DataHealthCheck.GetIncompleteTrades(accountId);
+  console.log('Orders left out of trade results, usually a position held from before the order history starts.');
+  console.log('Net cash is money from sales minus money spent on buys; it is a gain only when net shares are 0.');
+  console.log('');
+  console.log('Account | Symbol | Orders | First | Latest | Net shares | Net cash');
+  for (const r of rows) {
+    console.log(`${r.AccountID} ${r.AccountName} | ${r.Symbol} | ${r.Orders} | ${r.FirstExecuted.toISOString().substring(0, 10)} | ` +
+      `${r.LastExecuted.toISOString().substring(0, 10)} | ${r.NetQuantity.toFixed(2)} | ${formatAmount(r.NetCash)}`);
+  }
+  if (rows.length === 0) {
+    console.log('None.');
+  }
+}
+
 async function main() {
 
   const [command, ...args] = process.argv.slice(2);
   if (command === 'rebuild-trades') {
     await rebuildTrades(args);
+    process.exit(0);
+  }
+  if (command === 'data-check') {
+    await dataCheck();
+    process.exit(0);
+  }
+  if (command === 'incomplete-trades') {
+    await incompleteTrades(args);
     process.exit(0);
   }
   if (command === 'backfill-symbol-transfers') {

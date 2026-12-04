@@ -87,6 +87,17 @@ describe('TradeHistoryRebuild.RebuildTrade', () => {
     expect(rebuilt.history).toHaveLength(0);
   });
 
+  it('should not count rounding to the stored four decimals as a change', () => {
+    const orders = [buy(2, 41.4, '2026-01-05T15:00:00Z'), sell(1, 41.4971, '2026-01-06T15:00:00Z'), sell(1, 41.5, '2026-01-07T15:00:00Z')];
+    const trade = storedTrade(orders, null, true);
+    expect(trade.AvgExitPrice).toBeCloseTo(41.49855, 8);
+    trade.AvgExitPrice = 41.4986; // as stored
+
+    const rebuilt = TradeHistoryRebuild.RebuildTrade(mockAccount(), trade, orders, []);
+
+    expect(rebuilt.tradeChanged).toBe(false);
+  });
+
   it('should remove a realized gain that was counted twice while the trade was open', () => {
     // Bought 20 @ 100, sold 10 @ 125 on day two: realized 250, 10 shares left with a break-even of 75.
     const orders = [buy(20, 100, '2026-01-05T15:00:00Z'), sell(10, 125, '2026-01-06T15:00:00Z')];
