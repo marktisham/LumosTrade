@@ -29,6 +29,8 @@ export { SymbolTransferHistoryBackfill } from './processor/repair/SymbolTransfer
 export type { SymbolTransferBackfillReport, SymbolTransferBackfillEntry } from './processor/repair/SymbolTransferHistoryBackfill';
 export type { TradeRebuildReport, TradeRebuildChange, TradeRebuildSkip } from './processor/repair/TradeHistoryRebuild';
 export { Conductor, ConductorError } from './processor/Conductor';
+export { DataHealthCheck } from './database/DataHealthCheck';
+export type { DataHealthIssue, IncompleteTradeSummary } from './database/DataHealthCheck';
 export { BrokerManager } from './processor/BrokerManager';
 export { OptionExpectedMove } from './processor/Options/OptionExpectedMove';
 export { DateUtils } from './utils/DateUtils';
