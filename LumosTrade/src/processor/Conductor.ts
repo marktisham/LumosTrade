@@ -56,6 +56,9 @@ export class Conductor {
 	// How long the nightly (full) refresh waits for a refresh already running (they take 15-80s); short enough to finish
 	// within the 300s Cloud Run request timeout. Web app refreshes don't wait.
 	private static readonly FULL_REFRESH_LOCK_WAIT_SECONDS = 120;
+	// A full refresh starts no new retry after this long (counting any wait for the lock), so the request can finish
+	// within the 300s Cloud Run timeout. Accounts still failing are reported.
+	private static readonly FULL_REFRESH_RETRY_TIME_LIMIT_SECONDS = 200;
 
 	// Run a refresh while holding the refresh lock. If another refresh holds it past waitSeconds, report that instead.
 	private static async WithRefreshLock(operationType: AccountOperationType, waitSeconds: number, fn: () => Promise<ConductorError>): Promise<ConductorError> {
@@ -73,10 +76,12 @@ export class Conductor {
 	// Best for UI operations. When false, more comprehensive. Best for nightly cron jobs.
 	// retryCount: number of times to retry failed accounts. If 0, no retries are performed. Succeeded accounts will not be retried.
 	// Returns a ConductorError containing any failures that occurred during processing.
+	// retryDeadline: when set (epoch ms), no retry starts after this time.
 	private static async ExecuteOperation(
 		operationType: AccountOperationType,
 		fastMode: boolean,
-		retryCount: number
+		retryCount: number,
+		retryDeadline: number | null = null
 	): Promise<ConductorError> {
 		const start = Date.now();
 		const timestamp = new Date(start).toISOString();
@@ -103,6 +108,11 @@ export class Conductor {
 
 			// If no failures or this was the last attempt, we're done
 			if (failures.length === 0 || attempt >= maxAttempts) {
+				break;
+			}
+			const retryPauseMs = fastMode ? 2000 : 10000;
+			if (retryDeadline != null && Date.now() + retryPauseMs > retryDeadline) {
+				console.warn(`**** Not retrying ${failures.length} failed account(s): the refresh has reached its time limit. ****`);
 				break;
 			}
 
@@ -250,12 +260,16 @@ export class Conductor {
 	//           when false, a more comprehensive, and slower paced refresh is done in serial to minimize rate limit risk. Best for nightly cron jobs.
 	// retryCount: number of times to retry failed accounts. If 0, no retries are performed. Succeeded accounts will not be retried.
 	// Returns a ConductorError containing any failures that occurred during processing.
-	public static async RefreshTheWorld(fastMode: boolean = true, retryCount: number = 2): Promise<ConductorError> {
-		const waitSeconds = fastMode ? 0 : this.FULL_REFRESH_LOCK_WAIT_SECONDS;
-		return this.WithRefreshLock(AccountOperationType.ResyncBrokers, waitSeconds, () => this.RefreshTheWorldUnlocked(fastMode, retryCount));
+	// waitForRunningRefresh: whether to wait (up to FULL_REFRESH_LOCK_WAIT_SECONDS) for a refresh already running, or
+	//           report it at once. Defaults to waiting for a full refresh (the nightly job) and not for a fast one.
+	public static async RefreshTheWorld(fastMode: boolean = true, retryCount: number = 2, waitForRunningRefresh: boolean = !fastMode): Promise<ConductorError> {
+		// A full refresh is slow and runs in a web request, so it stops retrying in time to finish within the request timeout
+		const retryDeadline = fastMode ? null : Date.now() + this.FULL_REFRESH_RETRY_TIME_LIMIT_SECONDS * 1000;
+		const waitSeconds = waitForRunningRefresh ? this.FULL_REFRESH_LOCK_WAIT_SECONDS : 0;
+		return this.WithRefreshLock(AccountOperationType.ResyncBrokers, waitSeconds, () => this.RefreshTheWorldUnlocked(fastMode, retryCount, retryDeadline));
 	}
 
-	private static async RefreshTheWorldUnlocked(fastMode: boolean, retryCount: number): Promise<ConductorError> {
+	private static async RefreshTheWorldUnlocked(fastMode: boolean, retryCount: number, retryDeadline: number | null): Promise<ConductorError> {
 		// Always fast mode for demo mode. Where we're going we don't need roads...
 		if (LumosStateHelper.IsDemoMode()) {
 			console.log('Demo mode detected, forcing fastMode=true for RefreshTheWorld.');
@@ -267,7 +281,7 @@ export class Conductor {
 			console.log('Importing latest account information from brokers...');
 			await AccountImport.ImportAccounts();
 		}
-		return this.ExecuteOperation(AccountOperationType.ResyncBrokers, fastMode, retryCount);
+		return this.ExecuteOperation(AccountOperationType.ResyncBrokers, fastMode, retryCount, retryDeadline);
 	}
 
 	// Refresh account balances for all brokers/accounts in parallel
