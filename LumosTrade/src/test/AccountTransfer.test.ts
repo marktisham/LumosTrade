@@ -343,7 +343,8 @@ describe('AccountTransfer.ConfigureTransferRecord', () => {
     expect(firstBalance?.Balance).toBe(5000)
     expect(firstBalance?.TransferAmount).toBeNull();
     expect(firstBalance?.InvestedAmount).toBeNull();
-    expect(secondBalance?.Balance).toBe(5000)
+    // A record created for the transfer carries the previous balance forward with the transfer applied.
+    expect(secondBalance?.Balance).toBe(5500)
     expect(secondBalance?.TransferAmount).toBe(500);
     // InvestedAmount is not set by ConfigureTransferRecord - it will be calculated by AccountRollupCalculator
     expect(secondBalance?.InvestedAmount).toBeNull();
@@ -365,18 +366,47 @@ describe('AccountTransfer.ConfigureTransferRecord', () => {
     expect(firstBalance?.Balance).toBe(5000)
     expect(firstBalance?.TransferAmount).toBeNull();
     expect(firstBalance?.InvestedAmount).toBeNull();
-    expect(secondBalance?.Balance).toBe(5000)
+    expect(secondBalance?.Balance).toBe(5500)
     expect(secondBalance?.TransferAmount).toBe(500);
     // InvestedAmount is not set by ConfigureTransferRecord - it will be calculated by AccountRollupCalculator
     expect(secondBalance?.InvestedAmount).toBeNull();
-    expect(thirdBalance?.Balance).toBe(5000);
+    expect(thirdBalance?.Balance).toBe(5750);
     expect(thirdBalance?.TransferAmount).toBe(250);
     // InvestedAmount is not set by ConfigureTransferRecord - it will be calculated by AccountRollupCalculator
     expect(thirdBalance?.InvestedAmount).toBeNull();  
 
   });
 
+  it('should not change the broker balance on an existing record for the transfer date', () => {
+    const existing = new AccountHistory(MOCK_ACCOUNT_ID, RollupPeriod.Daily, new Date('2025-04-11T00:00:00Z'), 10000, null, null);
+    const transaction: Transaction = {
+      BrokerTransactionID: 77,
+      Type: TransactionType.Transfer,
+      Amount: -2500,
+      Description: 'Withdrawal',
+      TransactionDate: new Date('2025-04-11T15:00:00Z'),
+    } as any;
+
+    const result = AccountImport.ConfigureTransferRecord(mockAccount(), transaction, existing, null);
+
+    expect(result?.Balance).toBe(10000);
+    expect(result?.TransferAmount).toBe(-2500);
+  });
+
+  it('should match a broker transfer on its transaction ID even when the description differs', () => {
+    const existing = new AccountHistory(MOCK_ACCOUNT_ID, RollupPeriod.Daily, new Date('2025-04-11T00:00:00Z'), 10000, null, null);
+    const first: Transaction = {
+      BrokerTransactionID: 88,
+      Type: TransactionType.Transfer,
+      Amount: 556928,
+      Description: 'Transferred 100 SPY into account',
+      TransactionDate: new Date('2025-04-11T15:00:00Z'),
+    } as any;
+    const applied = AccountImport.ConfigureTransferRecord(mockAccount(), first, existing, null);
+    expect(applied?.TransferDescription).toContain('[TxID:88,Amt:556928]');
+
+    const sameTxOtherText: Transaction = { ...first, Description: 'SPY TFR' } as any;
+    expect(AccountImport.ConfigureTransferRecord(mockAccount(), sameTxOtherText, applied, null)).toBeNull();
+  });
+
 });
-
-
-

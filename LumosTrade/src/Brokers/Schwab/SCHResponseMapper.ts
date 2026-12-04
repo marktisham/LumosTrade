@@ -612,13 +612,13 @@ export class SCHResponseMapper {
         return false;
       }
     } else if (tx.Type === TransactionType.Dividend) {
-      // The system expects reinvested dividends to be negative amounts (e.g. buying shares)
-      // Schwab only returns one dividend amount (which we set to negative), so this theoretically
-      // should not fire, but add a safety just in case.
-      if ((tx.Amount ?? 0) >= 0) {
-        console.log("Skipping schwab dividend transaction with non-negative amount:", tx);
-        return false;
-      }
+      // Schwab only reports the cash dividend, not the shares bought when it is reinvested, and it reinvests
+      // a day or more after paying the cash. Booking the cash as a share purchase at an estimated price made
+      // the position repair sell those shares back before Schwab credited them and buy them again later,
+      // realizing gains that never happened, and turned dividends paid as cash (no shares held) into trades.
+      // The position repair adds the reinvested shares at the market price once Schwab reports them.
+      console.log(`Skipping Schwab dividend; reinvested shares are added when the position is repaired. Symbol: ${tx.Symbol}, Amount: ${tx.Amount}, Date: ${tx.TransactionDate?.toISOString()}`);
+      return false;
     }
 
     return true;

@@ -1034,6 +1034,25 @@ export class DataAccess extends DataAccessBase {
    * Return the most recent daily AccountHistory transfer on or before the provided date.
    * Returns null if no matching record is found.
    */
+  /**
+   * Return the orders created for symbol transfers in the account (adjustment orders carrying a broker
+   * transaction ID whose comment starts with `commentPrefix`), oldest first.
+   */
+  public static async GetSymbolTransferOrders(account: Account, commentPrefix: string): Promise<Order[]> {
+    const accountId = account?.AccountID;
+    if (accountId == null) {
+      throw new Error('Account.AccountID is required');
+    }
+
+    return this.withConnection(async (conn) => {
+      const [rows] = await conn.query(
+        'SELECT * FROM Orders WHERE AccountID = ? AND BrokerTransactionID IS NOT NULL AND AdjustedComment LIKE ? ORDER BY ExecutedTime, OrderID',
+        [accountId, `${commentPrefix}%`]
+      );
+      return (rows as any[]).map(row => super.mapOrderRowToOrder(row));
+    });
+  }
+
   public static async GetLastTransfer(
     account: Account,
     currentDate: Date
@@ -1063,8 +1082,9 @@ export class DataAccess extends DataAccessBase {
 
   /**
    * Return the most recent order for the account or null if none exist.
+   * When `brokerOrdersOnly` is true, orders created here (repairs, transfers, dividends) are ignored.
    */
-  public static async GetMostRecentOrder(account: Account, symbol?: string | null, beforeDate?: Date | null): Promise<Order | null> {
+  public static async GetMostRecentOrder(account: Account, symbol?: string | null, beforeDate?: Date | null, brokerOrdersOnly: boolean = false): Promise<Order | null> {
     const accountId = account?.AccountID;
     if (accountId == null) {
       throw new Error('Account.AccountID is required');
@@ -1081,6 +1101,9 @@ export class DataAccess extends DataAccessBase {
       if (beforeDate != null) {
         whereClauses.push('ExecutedTime <= ?');
         params.push(this.formatDbDate(beforeDate));
+      }
+      if (brokerOrdersOnly) {
+        whereClauses.push('BrokerOrderID IS NOT NULL');
       }
 
       const sql = `SELECT * FROM Orders WHERE ${whereClauses.join(' AND ')} ORDER BY ExecutedTime DESC, BrokerOrderID DESC, BrokerOrderStep DESC LIMIT 1`;
@@ -1437,8 +1460,8 @@ export class DataAccess extends DataAccessBase {
     return this.withConnection(async (conn) => {
       if (!quotes || quotes.length === 0) return;
 
-      await conn.query('DELETE FROM Quotes WHERE AccountID = ?', [accountId]);
-
+      // Update in place rather than replacing the account's quotes: a symbol the broker leaves out of a
+      // response keeps its last quote, so its open trade keeps a value instead of losing its gain.
       const placeholders: string[] = [];
       const params: any[] = [];
       for (const q of quotes) {
@@ -1447,7 +1470,8 @@ export class DataAccess extends DataAccessBase {
         params.push(accountId, q.Symbol, q.Price, lastUpdated);
       }
 
-      const sql = `INSERT INTO Quotes (AccountID, Symbol, Price, LastUpdated) VALUES ${placeholders.join(', ')}`;
+      const sql = `INSERT INTO Quotes (AccountID, Symbol, Price, LastUpdated) VALUES ${placeholders.join(', ')}
+        ON DUPLICATE KEY UPDATE Price = VALUES(Price), LastUpdated = VALUES(LastUpdated)`;
       await conn.query(sql, params);
     });
   }
