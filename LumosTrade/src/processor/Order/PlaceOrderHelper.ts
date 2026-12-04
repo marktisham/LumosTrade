@@ -50,6 +50,10 @@ export class PlaceOrderHelper {
             console.warn(`Skipping PlaceOrder ${order.PlaceOrderID}: No broker client for account ${order.AccountID}`);
             continue;
           }
+          if (!client.SupportsPlacingOrders()) {
+            placementErrors.push(`PlaceOrder ${order.PlaceOrderID} not placed: Lumos can't place orders with ${client.GetBrokerName()} (Account=${acct.Name || order.AccountID}, Symbol=${order.Symbol}). Delete it and place the order with the broker.`);
+            continue;
+          }
 
           // Build PlaceOrderDetail from PlaceOrder row
           const clientOrderId = Date.now(); // always using date for this to avoid etrade order duplication errros.

@@ -73,6 +73,10 @@ export abstract class SimulatorClient implements BrokerClient {
     return await SimulateOrders.SimulateOrders(this, account);
   }
 
+  SupportsPlacingOrders(): boolean {
+    return false;
+  }
+
   async PreviewOrder(account: Account, order: PlaceOrderDetail): Promise<PreviewOrderResponse | null> {
     this.validate();
     return null;

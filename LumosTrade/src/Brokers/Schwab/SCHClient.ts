@@ -159,7 +159,11 @@ export class SCHClient implements BrokerClient {
     }
   }
 
-  // PreviewOrder and PlaceOrder are not yet implemented for Schwab
+  // PreviewOrder, PlaceOrder and CancelOrder are not yet implemented for Schwab
+  SupportsPlacingOrders(): boolean {
+    return false;
+  }
+
   async PreviewOrder(account: Account, order: PlaceOrderDetail): Promise<PreviewOrderResponse | null> {
     throw new Error('PreviewOrder is not implemented for Schwab');
   }

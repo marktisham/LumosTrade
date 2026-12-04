@@ -16,6 +16,8 @@ export interface BrokerClient {
   GetAccounts(): Promise<Account[]>;
   GetAccountBalance(account: Account): Promise<BrokerAccountBalance>;
   GetOrders(account: Account, fromDateUTC?: Date, filledOrdersOnly?: boolean): Promise<Order[]>;  // When true (default) return only filled/executed orders; set to false to return all broker orders (including zero-quantity/other statuses).
+  /** Whether PreviewOrder, PlaceOrder and CancelOrder are implemented for this broker. */
+  SupportsPlacingOrders(): boolean;
   PreviewOrder(account: Account, order: PlaceOrderDetail): Promise<PreviewOrderResponse | null>;
   PlaceOrder(account: Account, order: PlaceOrderDetail, preview?: PreviewOrderResponse): Promise<PlaceOrderResponse | null>;
   CancelOrder(account: Account, order: Order): Promise<boolean>;

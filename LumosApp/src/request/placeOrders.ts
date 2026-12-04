@@ -152,6 +152,17 @@ export default async function placeOrdersRequest(req: Request, res: Response) {
         return;
       }
 
+      // Only brokers Lumos can place orders with
+      const brokerClient = await BrokerManager.MapAccountToBroker(Number(accountId));
+      if (!brokerClient) {
+        res.status(400).json({ error: `Account ${accountId} not found` });
+        return;
+      }
+      if (!brokerClient.SupportsPlacingOrders()) {
+        res.status(400).json({ error: `Lumos can't place orders with ${brokerClient.GetBrokerName()} yet. Choose an E*TRADE account.` });
+        return;
+      }
+
       // Create new PlaceOrder object
       const orderAction = OrderAction.CreateFromActionType(action.toUpperCase());
       if (!orderAction) {
