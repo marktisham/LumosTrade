@@ -7,6 +7,7 @@ import { Account } from '../../interfaces/Account';
 import { Position } from '../../interfaces/Position';
 import { DataAccess } from '../../database/DataAccess';
 import { Trade } from '../../interfaces/Trade';
+import { Quote } from '../../interfaces/Quote';
 import { RepairOneOpenTrade } from './RepairOneOpenTrade';
 import { RoundUtil } from '../../utils/RoundUtil';
 
@@ -20,18 +21,22 @@ export class RepairAllOpenTrades {
     const openTrades: Trade[] = await DataAccess.GetOpenTrades(account);
     const openTradeMap: Record<string, Trade[]> = Trade.MapSymbolToTrades(openTrades);
 
+    // Repair orders are priced from the latest quotes
+    const quotesMap: Map<string, Quote> = await DataAccess.GetQuotesMap(account);
+
     // Make sure the trade data looks correct
-    let repairCount : number = await this.validateBrokerPositionsAgainstOpenTrades(account, openPositionMap, openTradeMap);
+    let repairCount : number = await this.validateBrokerPositionsAgainstOpenTrades(account, openPositionMap, openTradeMap, quotesMap);
 
     // Fix any open trades that should actually be closed. (most likely we hit a data cutoff when fetching from the broker)
-    repairCount += await this.fixInvalidOpenTrades(account, openTradeMap, openPositionMap);
+    repairCount += await this.fixInvalidOpenTrades(account, openTradeMap, openPositionMap, quotesMap);
     return repairCount;
   }
 
   private static async validateBrokerPositionsAgainstOpenTrades(
     account: Account,
     openPositionMap: Record<string, Position[]>,
-    openTradeMap: Record<string, Trade[]>
+    openTradeMap: Record<string, Trade[]>,
+    quotesMap: Map<string, Quote>
   ): Promise<number> {
 
     let repairCount : number = 0;
@@ -55,7 +60,7 @@ export class RepairAllOpenTrades {
                 const tradeForSym = tradesForSym[0];
                 if(!RoundUtil.EqualWithinPrecision(tradeForSym.OpenQuantity, positionForSym.Quantity)) {
                     // Quantity mismatch, synch to what's on the broker
-                    if(await RepairOneOpenTrade.Repair(account, tradeForSym, positionForSym.Quantity, positionForSym.Price)) {
+                    if(await RepairOneOpenTrade.Repair(account, tradeForSym, positionForSym.Quantity, positionForSym.Price, quotesMap.get(sym) ?? null)) {
                         repairCount++;
                     }   
                 }
@@ -74,7 +79,8 @@ export class RepairAllOpenTrades {
   private static async fixInvalidOpenTrades(
     account: Account,
     openTradeMap: Record<string, Trade[]>,
-    openPositionMap: Record<string, Position[]>
+    openPositionMap: Record<string, Position[]>,
+    quotesMap: Map<string, Quote>
   ): Promise<number> {
 
     let repairCount : number = 0;
@@ -84,7 +90,7 @@ export class RepairAllOpenTrades {
         const trades = openTradeMap[sym] ?? [];
         for (const t of trades) {
           // We have an open trade, but the broker does not. Close out ours.
-          if(await RepairOneOpenTrade.Repair(account, t, 0, null)) {
+          if(await RepairOneOpenTrade.Repair(account, t, 0, null, quotesMap.get(sym) ?? null)) {
             repairCount++;
           }
         }

@@ -14,6 +14,7 @@ import { RollupPeriod } from '../utils/RollupUtils';
 import { Broker } from '../interfaces/Broker';
 import { ExpectedMove } from '../interfaces/ExpectedMove';
 import { OrderStatus } from '../interfaces/OrderStatus';
+import { OrderAction } from '../interfaces/OrderAction';
 
 
 export class DataAccess extends DataAccessBase {
@@ -946,6 +947,35 @@ export class DataAccess extends DataAccessBase {
   }
 
   /**
+   * Return the orders that make up an open trade as TradeImport sees them: the orders already
+   * assigned to the trade plus any orders for the same symbol that are not assigned to a trade yet.
+   * Orders flagged as incomplete are excluded. Ordered the same way as GetOrdersForTrades.
+   */
+  public static async GetOrdersForOpenTrade(account: Account, trade: Trade): Promise<Order[]> {
+    const accountId = account?.AccountID;
+    if (accountId == null) {
+      throw new Error('Account.AccountID is required');
+    }
+    if (trade == null || trade.TradeID == null) {
+      throw new Error('Trade and Trade.TradeID are required');
+    }
+
+    return this.withConnection(async (conn) => {
+      const [rows] = await conn.query(
+        `SELECT * FROM Orders
+         WHERE AccountID = ? AND Symbol = ? AND IncompleteTrade = 0b0 AND (TradeID = ? OR TradeID IS NULL)
+         ORDER BY ExecutedTime ASC, BrokerOrderID ASC, BrokerOrderStep ASC`,
+        [accountId, trade.Symbol, trade.TradeID]
+      );
+      const arr = rows as any[];
+      if (!arr || arr.length === 0) {
+        return [];
+      }
+      return arr.map(row => super.mapOrderRowToOrder(row));
+    });
+  }
+
+  /**
    * Return a single order matching the provided Account and Transaction (by BrokerTransactionID), or null if none found.
    */
   public static async GetOrderForTransaction(account: Account, tx: Transaction): Promise<Order | null> {
@@ -1280,30 +1310,112 @@ export class DataAccess extends DataAccessBase {
    * If `beforeDate` is provided, only orders with `ExecutedTime` <= `beforeDate`
    * will be considered. If `beforeDate` is `null`, the most recent order for the
    * symbol (regardless of time) will be returned.
+   *
+   * When `brokerOrdersOnly` is true, manually adjusted orders (repairs, transfers, dividends)
+   * are ignored. Their prices are estimates and must not be used as a market price.
    */
-  public static async GetLatestOrderForSymbolAllAccounts(symbol: string, beforeDate: Date | null): Promise<Order | null> {
+  public static async GetLatestOrderForSymbolAllAccounts(symbol: string, beforeDate: Date | null, brokerOrdersOnly: boolean = false): Promise<Order | null> {
     if (symbol == null) {
       throw new Error('Symbol is required');
     }
 
     return this.withConnection(async (conn) => {
-      let query: string;
-      let params: any[];
+      const whereClauses: string[] = ['Symbol = ?'];
+      const params: any[] = [symbol];
 
-      if (beforeDate == null) {
-        query = 'SELECT * FROM Orders WHERE Symbol = ? ORDER BY ExecutedTime DESC, BrokerOrderID DESC, BrokerOrderStep DESC LIMIT 1';
-        params = [symbol];
-      } else {
-        query = 'SELECT * FROM Orders WHERE Symbol = ? AND ExecutedTime <= ? ORDER BY ExecutedTime DESC, BrokerOrderID DESC, BrokerOrderStep DESC LIMIT 1';
-        params = [symbol, this.formatDbDate(beforeDate)];
+      if (beforeDate != null) {
+        whereClauses.push('ExecutedTime <= ?');
+        params.push(this.formatDbDate(beforeDate));
+      }
+      if (brokerOrdersOnly) {
+        whereClauses.push('ManuallyAdjusted = 0b0');
       }
 
+      const query = `SELECT * FROM Orders WHERE ${whereClauses.join(' AND ')} ORDER BY ExecutedTime DESC, BrokerOrderID DESC, BrokerOrderStep DESC LIMIT 1`;
       const [rows] = await conn.query(query, params);
       const arr = rows as any[];
       if (!arr || arr.length === 0) {
         return null;
       }
       return super.mapOrderRowToOrder(arr[0]);
+    });
+  }
+
+  /**
+   * Find the other side of a symbol transfer between two accounts: an adjustment order in a
+   * different account for the same symbol and quantity, with the given action, executed within
+   * a day of `transferDate`. `commentPrefix` identifies transfer adjustment orders.
+   * Returns null when the other side has not been imported yet.
+   */
+  public static async GetMatchingTransferOrder(
+    account: Account,
+    symbol: string,
+    action: OrderAction,
+    quantity: number,
+    transferDate: Date,
+    commentPrefix: string
+  ): Promise<Order | null> {
+    const accountId = account?.AccountID;
+    if (accountId == null) {
+      throw new Error('Account.AccountID is required');
+    }
+
+    return this.withConnection(async (conn) => {
+      const dayMs = 24 * 60 * 60 * 1000;
+      const [rows] = await conn.query(
+        `SELECT * FROM Orders
+         WHERE Symbol = ? AND AccountID <> ? AND Action = ?
+           AND BrokerTransactionID IS NOT NULL
+           AND AdjustedComment LIKE ?
+           AND ABS(Quantity - ?) <= ?
+           AND ExecutedTime BETWEEN ? AND ?
+         ORDER BY ABS(TIMESTAMPDIFF(SECOND, ExecutedTime, ?)) ASC
+         LIMIT 1`,
+        [
+          symbol,
+          accountId,
+          action.GetActionType(),
+          `${commentPrefix}%`,
+          quantity,
+          RoundUtil.QUANTITY_TOLERANCE,
+          this.formatDbDate(new Date(transferDate.getTime() - dayMs)),
+          this.formatDbDate(new Date(transferDate.getTime() + dayMs)),
+          this.formatDbDate(transferDate)
+        ]
+      );
+      const arr = rows as any[];
+      if (!arr || arr.length === 0) {
+        return null;
+      }
+      return super.mapOrderRowToOrder(arr[0]);
+    });
+  }
+
+  /**
+   * Return the price a symbol had at the end of the most recent trading day on or before `date`,
+   * as recorded in the daily TradeHistory of any trade that was open at the time (any account).
+   * Looks back at most `maxLookbackDays`. Returns null when no history is available.
+   * @param date - YYYY-MM-DD string in US Eastern Time
+   */
+  public static async GetHistoricalPriceForSymbol(symbol: string, date: string, maxLookbackDays: number = 7): Promise<{ price: number; date: Date } | null> {
+    return this.withConnection(async (conn) => {
+      const [rows] = await conn.query(
+        `SELECT th.CurrentPriceAtPeriodEnd AS Price, th.PeriodEnd AS PriceDate
+         FROM TradeHistory th
+         INNER JOIN Trades t ON t.TradeID = th.TradeID
+         WHERE t.Symbol = ? AND th.RollupPeriod = ?
+           AND th.PeriodEnd <= ? AND th.PeriodEnd >= DATE_SUB(?, INTERVAL ? DAY)
+           AND th.OpenQuantityAtPeriodEnd IS NOT NULL
+           AND th.CurrentPriceAtPeriodEnd > 0
+         ORDER BY th.PeriodEnd DESC
+         LIMIT 1`,
+        [symbol, RollupPeriod.Daily, date, date, maxLookbackDays]
+      );
+      const arr = rows as any[];
+      if (!arr || arr.length === 0) {
+        return null;
+      }
+      return { price: Number(arr[0].Price), date: arr[0].PriceDate instanceof Date ? arr[0].PriceDate : new Date(arr[0].PriceDate) };
     });
   }
 
@@ -1362,6 +1474,18 @@ export class DataAccess extends DataAccessBase {
   }
 
     /**
+     * Return the most recently updated quote for a symbol from any account, or null if none exists.
+     */
+    public static async GetLatestQuoteForSymbol(symbol: string): Promise<Quote | null> {
+      return this.withConnection(async (conn) => {
+        const [rows] = await conn.query('SELECT * FROM Quotes WHERE Symbol = ? ORDER BY LastUpdated DESC LIMIT 1', [symbol]);
+        const arr = rows as any[];
+        if (!arr || arr.length === 0) return null;
+        return super.mapQuoteRowToQuote(arr[0]);
+      });
+    }
+
+    /**
      * Return the most recent LastUpdated value from the Quotes table, or null if no quotes exist.
      */
     public static async GetLatestQuoteUpdate(account?: Account | null): Promise<Date | null> {
@@ -1389,9 +1513,12 @@ export class DataAccess extends DataAccessBase {
      * For each trade the method:
      * - LEFT JOINs `Quotes` on `Symbol`.
      * - If no quote exists: sets `CurrentPrice`, `UnrealizedGain`, `TotalGain`, `TotalGainPct`, and `WinningTrade` to NULL.
-    * - If a quote exists: sets `CurrentPrice` to the quote price, `UnrealizedGain` to
-    *   `OpenQuantity * (quotePrice - BreakEvenPrice)` with trade direction applied,
-    *   and `TotalGain` to `UnrealizedGain + RealizedGain`.
+     * - If a quote exists: sets `CurrentPrice` to the quote price, `UnrealizedGain` to
+     *   `OpenQuantity * (quotePrice - AvgEntryPrice)` with trade direction applied,
+     *   and `TotalGain` to `UnrealizedGain + RealizedGain`.
+     *   `AvgEntryPrice` is the cost basis here, not `BreakEvenPrice`: the break-even price already
+     *   nets out the proceeds of partial exits, so pairing it with `RealizedGain` counts those exits twice.
+     *   `BreakEvenPrice` is only the fallback for trades that have no `AvgEntryPrice`.
      *   `TotalGainPct` is TotalGain / LargestRisk (NULL if LargestRisk is missing/zero).
      *   `WinningTrade` is true when TotalGain >= 0, otherwise false.
      * 
@@ -1412,7 +1539,7 @@ export class DataAccess extends DataAccessBase {
         // This ensures consistent lock ordering: Quotes first, then Trades
         await conn.query('SELECT 1 FROM Quotes WHERE AccountID = ? FOR SHARE', [accountId]);
 
-        const unrealizedExpr = 't.OpenQuantity * (q.Price - t.BreakEvenPrice) * CASE WHEN t.LongTrade THEN 1 ELSE -1 END';
+        const unrealizedExpr = 't.OpenQuantity * (q.Price - COALESCE(t.AvgEntryPrice, t.BreakEvenPrice)) * CASE WHEN t.LongTrade THEN 1 ELSE -1 END';
         const totalGainExpr = `${unrealizedExpr} + COALESCE(t.RealizedGain, 0)`;
 
         // Join to account-scoped quotes for this account
@@ -1422,7 +1549,7 @@ export class DataAccess extends DataAccessBase {
           UPDATE Trades AS t
           ${joinClause}
           SET
-            -- UnrealizedGain: OpenQuantity * (CurrentPrice - BreakEvenPrice) with trade direction
+            -- UnrealizedGain: OpenQuantity * (CurrentPrice - AvgEntryPrice) with trade direction
             t.UnrealizedGain   = CASE WHEN q.Price IS NULL THEN NULL ELSE ${unrealizedExpr} END,
 
             -- TotalGain: UnrealizedGain + RealizedGain
@@ -1544,8 +1671,12 @@ export class DataAccess extends DataAccessBase {
   // ==========================
 
   /**
-   * Get trades that are either open or recently closed (at or after a specific date).
-   * Used for rollup processing.
+   * Get the trades that need a rollup:
+   * - open trades,
+   * - trades closed at or after a specific date,
+   * - closed trades whose latest daily history no longer matches the trade's total gain
+   *   (the trade changed after its last rollup, e.g. a late fill or a rollup that did not run),
+   * - trades closed in the week before that date that have no history at all.
    */
   public static async GetTradesForRollup(account: Account, closedOnOrAfter: string): Promise<Trade[]> {
     const accountId = account?.AccountID;
@@ -1555,21 +1686,112 @@ export class DataAccess extends DataAccessBase {
     return this.withConnection(async (conn) => {
       // Convert Eastern Time date string to UTC datetime for comparison
       // closedOnOrAfter is a YYYY-MM-DD string in ET, but CloseDate is stored in UTC
-      const { DateUtils } = require('../utils/DateUtils');
       const closedOnOrAfterUTC = DateUtils.GetEasternStartOfDayUTC(closedOnOrAfter);
-      
+      const missedRollupCutoffUTC = new Date(closedOnOrAfterUTC.getTime() - 7 * 24 * 60 * 60 * 1000);
+
       const [rows] = await conn.query(
-        `SELECT * FROM Trades 
-         WHERE AccountID = ? 
-         AND (Closed = 0 OR CloseDate >= ?)
-         ORDER BY TradeID ASC`,
-        [accountId, this.formatDbDate(closedOnOrAfterUTC)]
+        `SELECT t.* FROM Trades t
+         WHERE t.AccountID = ?
+         AND (
+           t.Closed = 0
+           OR t.CloseDate >= ?
+           OR EXISTS (
+             SELECT 1 FROM TradeHistory th
+             WHERE th.TradeID = t.TradeID AND th.RollupPeriod = ?
+               AND th.PeriodEnd = (SELECT MAX(th2.PeriodEnd) FROM TradeHistory th2 WHERE th2.TradeID = t.TradeID AND th2.RollupPeriod = ?)
+               AND ABS(COALESCE(th.TotalGain, 0) - COALESCE(t.TotalGain, 0)) > 0.01
+           )
+           OR (t.CloseDate >= ? AND NOT EXISTS (SELECT 1 FROM TradeHistory th3 WHERE th3.TradeID = t.TradeID))
+         )
+         ORDER BY t.TradeID ASC`,
+        [accountId, this.formatDbDate(closedOnOrAfterUTC), RollupPeriod.Daily, RollupPeriod.Daily, this.formatDbDate(missedRollupCutoffUTC)]
       );
       const arr = rows as any[];
       if (!arr || arr.length === 0) {
         return [];
       }
       return arr.map(row => super.mapTradeRowToTrade(row));
+    });
+  }
+
+  /**
+   * Return every trade for the account, ordered by TradeID.
+   */
+  public static async GetAllTrades(account: Account): Promise<Trade[]> {
+    const accountId = account?.AccountID;
+    if (accountId == null) {
+      throw new Error('Account.AccountID is required');
+    }
+    return this.withConnection(async (conn) => {
+      const [rows] = await conn.query('SELECT * FROM Trades WHERE AccountID = ? ORDER BY TradeID ASC', [accountId]);
+      const arr = rows as any[];
+      if (!arr || arr.length === 0) {
+        return [];
+      }
+      return arr.map(row => super.mapTradeRowToTrade(row));
+    });
+  }
+
+  /**
+   * Return every TradeHistory record for a trade, ordered by rollup period and period end.
+   */
+  public static async GetTradeHistoryForTrade(accountId: number, tradeId: number): Promise<TradeHistory[]> {
+    return this.withConnection(async (conn) => {
+      const [rows] = await conn.query(
+        `SELECT * FROM TradeHistory
+         WHERE AccountID = ? AND TradeID = ?
+         ORDER BY RollupPeriod ASC, PeriodEnd ASC`,
+        [accountId, tradeId]
+      );
+      const arr = rows as any[];
+      if (!arr || arr.length === 0) {
+        return [];
+      }
+      return arr.map(row => super.mapRowToTradeHistory(row));
+    });
+  }
+
+  /**
+   * Return the ID and execution time of every order that came from a broker, ordered by OrderID.
+   * OrderIDs are assigned as orders are imported, so this shows how far the import had progressed
+   * when any other order was created.
+   */
+  public static async GetBrokerOrderImportTimeline(): Promise<{ OrderID: number; ExecutedTime: Date }[]> {
+    return this.withConnection(async (conn) => {
+      const [rows] = await conn.query(
+        `SELECT OrderID, ExecutedTime FROM Orders
+         WHERE ManuallyAdjusted = 0b0
+         ORDER BY OrderID ASC`
+      );
+      return (rows as any[]).map(row => ({
+        OrderID: Number(row.OrderID),
+        ExecutedTime: row.ExecutedTime instanceof Date ? row.ExecutedTime : new Date(row.ExecutedTime)
+      }));
+    });
+  }
+
+  /**
+   * Get the most recent TradeHistory record for a trade and rollup period that ends before `periodEnd`.
+   */
+  public static async GetTradeHistoryBeforePeriod(
+    accountId: number,
+    tradeId: number,
+    rollupPeriod: RollupPeriod,
+    periodEnd: string
+  ): Promise<TradeHistory | null> {
+    return this.withConnection(async (conn) => {
+      const [rows] = await conn.query(
+        `SELECT * FROM TradeHistory
+         WHERE AccountID = ? AND TradeID = ? AND RollupPeriod = ? AND PeriodEnd < ?
+         ORDER BY PeriodEnd DESC
+         LIMIT 1`,
+        [accountId, tradeId, rollupPeriod, periodEnd]
+      );
+      const arr = rows as any[];
+      if (!arr || arr.length === 0) {
+        return null;
+      }
+      return super.mapRowToTradeHistory(arr[0]);
     });
   }
 

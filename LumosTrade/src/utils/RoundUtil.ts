@@ -18,10 +18,17 @@ export class RoundUtil {
   }
 
   /**
+   * Largest share quantity that is treated as zero. Brokers report some quantities (e.g. account
+   * transfers) to 3 decimal places while orders are stored to 4, so two views of the same position
+   * can legitimately differ by up to 0.0005 shares.
+   */
+  public static readonly QUANTITY_TOLERANCE = 0.001;
+
+  /**
    * If the absolute value is smaller than `threshold` treat it as zero.
    * Returns either 0 or the original value.
    */
-  public static RoundNearZero(value: number, threshold: number = 0.0001): number {
+  public static RoundNearZero(value: number, threshold: number = RoundUtil.QUANTITY_TOLERANCE): number {
     if (Math.abs(value) < threshold) return 0;
     return value;
   }

@@ -1,4 +1,3 @@
-import { or } from '@google-cloud/datastore';
 import { RoundUtil } from '../utils/RoundUtil';
 import { Account } from './Account';
 import { Order } from './Order';
@@ -222,12 +221,9 @@ export class Trade {
       trade.LargestRisk = Math.max(tradeCost, trade.LargestRisk);
 
       // Compensate for rounding errors on last order
-      if (isLastOrder && Math.abs(trade.OpenQuantity) > 0 && Math.abs(trade.OpenQuantity) < 0.0001) {
-        const rounded = RoundUtil.RoundNearZero(trade.OpenQuantity);
-        if (rounded === 0) {
-          console.log(`Trade order rollups: Adjusting ${order.Symbol} trade quantity from ${trade.OpenQuantity.toFixed(17)} to zero due to rounding error.`);
-          trade.OpenQuantity = 0;
-        }
+      if (isLastOrder && trade.OpenQuantity !== 0 && RoundUtil.RoundNearZero(trade.OpenQuantity) === 0) {
+        console.log(`Trade order rollups: Adjusting ${order.Symbol} trade quantity from ${trade.OpenQuantity.toFixed(17)} to zero due to rounding error.`);
+        trade.OpenQuantity = 0;
       }
 
       // Validate open quantity consistency

@@ -886,4 +886,13 @@ describe('Trade.CreateFromClosedOrders', () => {
     expect(trade.Closed).toBe(true);
   });
 
+  it('should close a trade whose final sell differs from the held quantity by a rounding fraction', () => {
+    const buyOrder = new Order(1, 1, AAPL_SYMBOL, new Date('2023-01-01T10:00:00Z'), new OrderActionBuy(), 5260.9219, 38.6136, 203143.13, 0);
+    const transferOut = new Order(null, null, AAPL_SYMBOL, new Date('2023-06-01T10:00:00Z'), new OrderActionSell(), 5260.922, 43.66, 229691.85, 0);
+    const trade = Trade.CreateClosedTradeFromOrders([buyOrder, transferOut], mockAccount(), null);
+    expect(trade.Closed).toBe(true);
+    expect(trade.OpenQuantity).toBe(0);
+    expect(trade.TotalGain).toBeCloseTo(5260.922 * 43.66 - 5260.9219 * 38.6136, 2);
+  });
+
 });

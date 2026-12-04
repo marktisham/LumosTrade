@@ -24,6 +24,8 @@ export { TradeImport } from './processor/Trade/TradeImport';
 export { QuoteImport } from './processor/Order/QuoteImport';
 export { TransactionImport } from './processor/Order/TransactionImport';
 export { TradeRollup } from './processor/Trade/TradeRollup';
+export { TradeHistoryRebuild } from './processor/repair/TradeHistoryRebuild';
+export type { TradeRebuildReport, TradeRebuildChange, TradeRebuildSkip } from './processor/repair/TradeHistoryRebuild';
 export { Conductor, ConductorError } from './processor/Conductor';
 export { BrokerManager } from './processor/BrokerManager';
 export { OptionExpectedMove } from './processor/Options/OptionExpectedMove';

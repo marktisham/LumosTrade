@@ -756,4 +756,22 @@ describe('TradeImport.ProcessTradesForSymbol', () => {
     expect(result.partialAtEnd).toEqual([]); 
   });
 
+  it('should complete a trade when a transfer out differs from the held quantity by a rounding fraction', async () => {
+    // The broker reports the transferred quantity to 3 decimals; the position was tracked to 4.
+    const buy1: Order = { Quantity: 2630.9219, Action: new OrderActionBuy() } as any;
+    const buy2: Order = { Quantity: 2630, Action: new OrderActionBuy() } as any;
+    const transferOut: Order = { Quantity: 5260.922, Action: new OrderActionSell() } as any;
+
+    const result = await TradeImport.ProcessTradesForSymbolTest([buy1, buy2, transferOut], true);
+    expect(result.partialAtStart).toEqual([]);
+    expect(result.completedTrades).toEqual([[buy1, buy2, transferOut]]);
+    expect(result.partialAtEnd).toEqual([]);
+  });
+
+  it('should still reject a sell that exceeds the held quantity by a real amount', async () => {
+    const buy1: Order = { Quantity: 100, Action: new OrderActionBuy() } as any;
+    const sell1: Order = { Quantity: 100.01, Action: new OrderActionSell() } as any;
+    await expect(TradeImport.ProcessTradesForSymbolTest([buy1, sell1], true)).rejects.toThrow('Inconsistent order sequence');
+  });
+
 });
