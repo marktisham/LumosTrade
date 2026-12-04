@@ -495,6 +495,19 @@ export class AppDataAccess extends DataAccessBase {
   }
 
   /**
+   * The highest combined daily balance of all accounts (or one broker's accounts), and the day it happened.
+   * Uses the same combined history as GetAccountHistory, so an account missing on a day counts at its latest
+   * balance. Adding up each account's own all-time high would overstate it: those highs fall on different days.
+   */
+  public static async GetCombinedAllTimeHigh(brokerId: number | null = null): Promise<{ Balance: number; PeriodEnd: string } | null> {
+    const rows = await this.GetAccountHistory(
+      new AccountHistoryFilter('Balance', 'desc', null, null, null, RollupPeriod.Daily, brokerId)
+    );
+    const top = rows.find(r => r.Balance != null);
+    return top ? { Balance: top.Balance!, PeriodEnd: top.PeriodEnd.toISOString().substring(0, 10) } : null;
+  }
+
+  /**
    * Update the AllTimeHighRangeStart for a specific account.
    */
   public static async UpdateAccountAllTimeHighRangeStart(accountId: number, rangeStart: Date | null): Promise<void> {

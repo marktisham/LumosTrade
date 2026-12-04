@@ -40,6 +40,8 @@ type AccountsApiResponse = {
   rollupPeriod: RollupPeriod;
   accounts: AccountHistoryResponse[];
   brokers?: Array<{ BrokerID: number; Name: string }>;
+  /** Highest combined daily balance of the accounts shown, for the totals. */
+  combinedAllTimeHigh: { Balance: number; PeriodEnd: string } | null;
   sort: SortState;
 };
 
@@ -274,6 +276,7 @@ export default async function accountsRequest(req: Request, res: Response) {
     const accounts = results.map(({ account, balance }) => mapToResponse(account, balance));
       // Include broker list for client-side filter dropdown
     const brokers = await DataAccess.GetBrokers();
+    const combinedAllTimeHigh = await AppDataAccess.GetCombinedAllTimeHigh(filter.brokerId ?? null);
     const response: AccountsApiResponse & { refreshErrors?: string; operationType?: string } = {
       asOf: new Date().toISOString(),
       periodEnd,
@@ -282,6 +285,7 @@ export default async function accountsRequest(req: Request, res: Response) {
       rollupPeriod,
       accounts,
         brokers,
+      combinedAllTimeHigh,
       sort: {
         key: filter.sortColumn,
         direction: filter.sortDirection

@@ -65,6 +65,7 @@ type AccountsApiResponse = {
   rollupPeriod: RollupPeriod;
   accounts: AccountBalanceRow[];
   brokers?: Array<{ BrokerID: number; Name: string }>;
+  combinedAllTimeHigh?: { Balance: number; PeriodEnd: string } | null;
   sort: SortState;
   refreshErrors?: string;
   operationType?: string;
@@ -500,6 +501,9 @@ const renderAccountsPieCharts = (container: HTMLElement, accounts: AccountBalanc
   });
 };
 
+// Highest combined daily balance of the accounts shown, from the latest response (see AppDataAccess.GetCombinedAllTimeHigh)
+let currentCombinedATH: { Balance: number; PeriodEnd: string } | null = null;
+
 const renderStatsSection = (container: HTMLElement, accounts: AccountBalanceRow[], asOf: string, rollupPeriod: RollupPeriod) => {
   const statsWrapper = document.createElement('div');
   statsWrapper.className = 'mb-4';
@@ -563,21 +567,18 @@ const renderStatsSection = (container: HTMLElement, accounts: AccountBalanceRow[
     totalNetGainPct = totalNetGain / totalNetGainInvested;
   }
 
-  // Compute ATH drawdown totals
-  const athDrawdownValues = accounts
-    .map(a => a.DrawdownFromATH)
-    .filter((d): d is number => d !== null);
-  const totalATHDrawdown = athDrawdownValues.reduce((sum, val) => sum + val, 0);
-
-  const athValues = accounts
-    .map(a => a.AllTimeHigh)
-    .filter((ath): ath is number => ath !== null);
-  const totalATH = athValues.reduce((sum, val) => sum + val, 0);
-
+  // Drawdown of the combined balance from its all-time high. The accounts' own highs fall on different days,
+  // so adding them up would overstate both.
+  const totalATH = currentCombinedATH?.Balance ?? null;
+  const totalATHDrawdown = totalATH !== null && balanceValues.length > 0 ? Math.max(0, totalATH - totalBalance) : null;
   let totalATHDrawdownPct: number | null = null;
-  if (totalATH !== 0) {
+  if (totalATH !== null && totalATH !== 0 && totalATHDrawdown !== null) {
     totalATHDrawdownPct = totalATHDrawdown / totalATH;
   }
+  const combinedATHDate = parseDateForEasternDisplay(currentCombinedATH?.PeriodEnd);
+  const athDateLabel = combinedATHDate
+    ? ` (${new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', year: 'numeric', month: 'short', day: 'numeric' }).format(combinedATHDate)})`
+    : '';
 
   const statsContent = document.createElement('div');
   statsContent.className = 'row g-3';
@@ -629,7 +630,7 @@ const renderStatsSection = (container: HTMLElement, accounts: AccountBalanceRow[
           <div class="stats-icon mb-2">📊</div>
           <h6 class="card-subtitle mb-2 text-muted text-uppercase small">ATH Drawdown</h6>
           <h3 class="card-title mb-1 fw-bold">${totalATHDrawdownPct !== null ? formatPercent(totalATHDrawdownPct) : '—'}</h3>
-          <div class="small text-muted">Drawdown: ${athDrawdownValues.length > 0 ? formatCurrency(Math.round(totalATHDrawdown)) : '—'}<br>All Time High: ${athValues.length > 0 ? formatCurrency(totalATH) : '—'}</div>
+          <div class="small text-muted">Drawdown: ${totalATHDrawdown !== null ? formatCurrency(Math.round(totalATHDrawdown)) : '—'}<br>All Time High: ${totalATH !== null ? formatCurrency(totalATH) + athDateLabel : '—'}</div>
         </div>
       </div>
     </div>
@@ -684,6 +685,7 @@ const renderToolbar = (
       currentRollupPeriod = data.rollupPeriod;
 
       // Render table first so the date bar placeholder exists
+      currentCombinedATH = data.combinedAllTimeHigh ?? null;
       renderAccountsTable(mountPoint, data.accounts, data.asOf, currentSortState, handleSort, handlePreviousPeriod, handleNextPeriod, handleLatestPeriod, currentRollupPeriod, handleRollupPeriodChange, data.refreshErrors, data.operationType);
       updateDateDisplay(data.periodStart, data.periodEnd, data.isLatestPeriod, data.rollupPeriod, data.accounts ? data.accounts.length : 0);
       updateNavigationButtons(data.isLatestPeriod);
@@ -712,6 +714,7 @@ const renderToolbar = (
       currentRollupPeriod = data.rollupPeriod;
       
       // Render table first so the date bar placeholder exists
+      currentCombinedATH = data.combinedAllTimeHigh ?? null;
       renderAccountsTable(mountPoint, data.accounts, data.asOf, currentSortState, handleSort, handlePreviousPeriod, handleNextPeriod, handleLatestPeriod, currentRollupPeriod, handleRollupPeriodChange, data.refreshErrors, data.operationType);
       updateDateDisplay(data.periodStart, data.periodEnd, data.isLatestPeriod, data.rollupPeriod, data.accounts ? data.accounts.length : 0);
       updateNavigationButtons(data.isLatestPeriod);
@@ -1262,6 +1265,7 @@ const attachCommentEditHandlers = (container: HTMLElement) => {
               updatesAsOfRendered = dateFormatter.format(new Date(maxMs));
             }
             
+            currentCombinedATH = data.combinedAllTimeHigh ?? null;
             renderAccountsTable(mountPoint, data.accounts, data.asOf, currentSortState, handleSort, handlePreviousPeriod, handleNextPeriod, handleLatestPeriod, currentRollupPeriod, handleRollupPeriodChange, undefined);
             updateDateDisplay(data.periodStart, data.periodEnd, data.isLatestPeriod, data.rollupPeriod, data.accounts ? data.accounts.length : 0);
             updateNavigationButtons(data.isLatestPeriod);
@@ -1756,6 +1760,7 @@ const loadAccountsData = async (periodEnd?: string, rollupPeriod?: RollupPeriod,
     lastLoadedAccounts = data.accounts;
 
     // Render table first so date bar placeholder exists
+    currentCombinedATH = data.combinedAllTimeHigh ?? null;
     renderAccountsTable(
       mountPoint,
       data.accounts,
