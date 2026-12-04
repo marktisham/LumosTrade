@@ -121,6 +121,11 @@ export class SimulatorClientET extends SimulatorClient {
     return ETRADE_BROKER_ID;
   }
 
+  // Mirrors E*TRADE, so the demo's Place Orders page offers the same accounts. Orders are not sent anywhere.
+  SupportsPlacingOrders(): boolean {
+    return true;
+  }
+
   GetBrokerName(): string {
     this.validate();
     return "E*TRADE";

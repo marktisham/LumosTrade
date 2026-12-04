@@ -664,9 +664,9 @@ const startAddNewOrder = async (): Promise<void> => {
   if (!tbody) return;
 
   const accounts = (window as any).lumos?.accounts || [];
-  // Filter to E*TRADE accounts only (BrokerID = 1)
-  const etradeAccounts = accounts.filter((a: any) => a.BrokerID === 1);
-  const accountOptions = etradeAccounts.map((a: Account) => `<option value="${a.AccountID}">${a.Name}</option>`).join('');
+  // Only accounts whose broker Lumos can place orders with
+  const orderAccounts = accounts.filter((a: any) => a.CanPlaceOrders);
+  const accountOptions = orderAccounts.map((a: Account) => `<option value="${a.AccountID}">${a.Name}</option>`).join('');
 
   const addRowHtml = `
     <tr class="adding">
