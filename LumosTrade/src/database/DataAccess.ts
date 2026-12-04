@@ -155,6 +155,10 @@ export class DataAccess extends DataAccessBase {
    * Refresh account all-time high (ATH) statistics.
    * Calculates and updates AllTimeHigh, AllTimeHighDate, DrawdownFromATH, and DrawdownPctFromATH
    * based on daily AccountHistory records.
+   *
+   * The high is measured on net gain (balance minus invested amount), so deposits, withdrawals and transfers neither
+   * create nor erase a drawdown. AllTimeHigh is the highest net gain plus today's invested amount: the highest balance
+   * restated for the money added or taken out since. DrawdownFromATH is the highest net gain minus today's.
    */
   public static async RefreshAccountATH(account: Account): Promise<void> {
     const accountId = account.AccountID;
@@ -174,11 +178,11 @@ export class DataAccess extends DataAccessBase {
       }
       const allTimeHighRangeStart = accountArr[0].AllTimeHighRangeStart;
 
-      // Build query to find max Balance from AccountHistory (daily rollup)
+      // Find the day with the highest net gain (daily rollup)
       let athQuery = `
-        SELECT Balance, PeriodEnd
+        SELECT Balance - COALESCE(InvestedAmount, 0) AS Gain, PeriodEnd
         FROM AccountHistory
-        WHERE AccountID = ? AND RollupPeriod = ?
+        WHERE AccountID = ? AND RollupPeriod = ? AND Balance IS NOT NULL
       `;
       const athParams: any[] = [accountId, RollupPeriod.Daily];
       
@@ -188,7 +192,7 @@ export class DataAccess extends DataAccessBase {
         athParams.push(this.formatDbDate(allTimeHighRangeStart));
       }
       
-      athQuery += ' ORDER BY Balance DESC LIMIT 1';
+      athQuery += ' ORDER BY Gain DESC, PeriodEnd DESC LIMIT 1';
 
       const [athRows] = await conn.query(athQuery, athParams);
       const athArr = athRows as any[];
@@ -198,14 +202,14 @@ export class DataAccess extends DataAccessBase {
         return;
       }
 
-      const allTimeHigh = athArr[0].Balance;
+      const peakGain = Number(athArr[0].Gain);
       const allTimeHighDate = athArr[0].PeriodEnd;
 
-      // Get the latest Balance from AccountHistory (daily rollup)
+      // Get the latest Balance and invested amount from AccountHistory (daily rollup)
       const [latestRows] = await conn.query(
-        `SELECT Balance
+        `SELECT Balance, InvestedAmount
          FROM AccountHistory
-         WHERE AccountID = ? AND RollupPeriod = ?
+         WHERE AccountID = ? AND RollupPeriod = ? AND Balance IS NOT NULL
          ORDER BY PeriodEnd DESC
          LIMIT 1`,
         [accountId, RollupPeriod.Daily]
@@ -217,8 +221,9 @@ export class DataAccess extends DataAccessBase {
         return;
       }
 
-      const latestBalance = latestArr[0].Balance;
-      const drawdownFromATH = allTimeHigh - latestBalance;
+      const latestBalance = Number(latestArr[0].Balance);
+      const allTimeHigh = peakGain + Number(latestArr[0].InvestedAmount ?? 0);
+      const drawdownFromATH = Math.max(0, allTimeHigh - latestBalance);
       const drawdownPctFromATH = allTimeHigh > 0 ? drawdownFromATH / allTimeHigh : 0;
 
       // Update Accounts table with calculated values

@@ -1,7 +1,7 @@
 import { Request, Response } from 'express';
 import { Account, AccountHistory, DataAccess, DateUtils, Conductor, RollupPeriod, RollupUtils } from 'lumostrade';
 import { BalanceFilter } from '../database/BalanceFilter';
-import { AppDataAccess } from '../database/AppDataAccess';
+import { AppDataAccess, CombinedAllTimeHigh } from '../database/AppDataAccess';
 
 export type AccountHistoryResponse = {
   AccountID: number | null;
@@ -40,8 +40,8 @@ type AccountsApiResponse = {
   rollupPeriod: RollupPeriod;
   accounts: AccountHistoryResponse[];
   brokers?: Array<{ BrokerID: number; Name: string }>;
-  /** Highest combined daily balance of the accounts shown, for the totals. */
-  combinedAllTimeHigh: { Balance: number; PeriodEnd: string } | null;
+  /** Combined all-time high and drawdown of the accounts shown, for the totals. */
+  combinedAllTimeHigh: CombinedAllTimeHigh | null;
   sort: SortState;
 };
 

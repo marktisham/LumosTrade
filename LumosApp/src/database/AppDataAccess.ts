@@ -14,6 +14,15 @@ import { MilestoneFilter } from './MilestoneFilter';
 import { TradeHistoryFilter } from './TradeHistoryFilter';
 import { ExpectedMovesFilter } from './ExpectedMovesFilter';
 
+/** See AppDataAccess.GetCombinedAllTimeHigh. */
+export type CombinedAllTimeHigh = {
+  AllTimeHigh: number;
+  /** The day of the highest combined net gain (YYYY-MM-DD). */
+  PeriodEnd: string;
+  Drawdown: number;
+  DrawdownPct: number | null;
+};
+
 export type ExpectedMoveRow = {
   Symbol: string;
   ExpiryType: string;
@@ -495,16 +504,41 @@ export class AppDataAccess extends DataAccessBase {
   }
 
   /**
-   * The highest combined daily balance of all accounts (or one broker's accounts), and the day it happened.
-   * Uses the same combined history as GetAccountHistory, so an account missing on a day counts at its latest
-   * balance. Adding up each account's own all-time high would overstate it: those highs fall on different days.
+   * The combined all-time high and drawdown of all accounts (or one broker's accounts), measured like each account's
+   * own (DataAccess.RefreshAccountATH): on net gain, so deposits, withdrawals and transfers don't count.
+   * AllTimeHigh is the highest combined net gain plus today's combined invested amount; Drawdown is the highest combined
+   * net gain minus today's. Uses the same combined daily history as GetAccountHistory, so an account missing on a day
+   * counts at its latest values. Adding up each account's own high would overstate it: those fall on different days.
    */
-  public static async GetCombinedAllTimeHigh(brokerId: number | null = null): Promise<{ Balance: number; PeriodEnd: string } | null> {
+  public static async GetCombinedAllTimeHigh(brokerId: number | null = null): Promise<CombinedAllTimeHigh | null> {
     const rows = await this.GetAccountHistory(
-      new AccountHistoryFilter('Balance', 'desc', null, null, null, RollupPeriod.Daily, brokerId)
+      new AccountHistoryFilter('PeriodEnd', 'asc', null, null, null, RollupPeriod.Daily, brokerId)
     );
-    const top = rows.find(r => r.Balance != null);
-    return top ? { Balance: top.Balance!, PeriodEnd: top.PeriodEnd.toISOString().substring(0, 10) } : null;
+    return AppDataAccess.CalculateCombinedAllTimeHigh(rows);
+  }
+
+  /** See GetCombinedAllTimeHigh. rows: combined daily history in date order. */
+  public static CalculateCombinedAllTimeHigh(rows: Array<Pick<AccountHistory, 'PeriodEnd' | 'Balance' | 'InvestedAmount'>>): CombinedAllTimeHigh | null {
+    const days = rows.filter(r => r.Balance != null);
+    if (days.length === 0) {
+      return null;
+    }
+    const gainOf = (r: typeof days[number]) => Number(r.Balance) - Number(r.InvestedAmount ?? 0);
+    let peak = days[0];
+    for (const day of days) {
+      if (gainOf(day) >= gainOf(peak)) {
+        peak = day;
+      }
+    }
+    const latest = days[days.length - 1];
+    const allTimeHigh = gainOf(peak) + Number(latest.InvestedAmount ?? 0);
+    const drawdown = Math.max(0, gainOf(peak) - gainOf(latest));
+    return {
+      AllTimeHigh: allTimeHigh,
+      PeriodEnd: new Date(peak.PeriodEnd).toISOString().substring(0, 10),
+      Drawdown: drawdown,
+      DrawdownPct: allTimeHigh > 0 ? drawdown / allTimeHigh : null
+    };
   }
 
   /**

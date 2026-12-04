@@ -65,7 +65,7 @@ type AccountsApiResponse = {
   rollupPeriod: RollupPeriod;
   accounts: AccountBalanceRow[];
   brokers?: Array<{ BrokerID: number; Name: string }>;
-  combinedAllTimeHigh?: { Balance: number; PeriodEnd: string } | null;
+  combinedAllTimeHigh?: CombinedAllTimeHigh | null;
   sort: SortState;
   refreshErrors?: string;
   operationType?: string;
@@ -256,7 +256,7 @@ const getColumns = (rollupPeriod: RollupPeriod): ColumnConfig[] => [
       // Build tooltip content
       let tooltip = '';
       if (row.AllTimeHigh !== null) {
-        tooltip += `All Time High: ${formatCurrency(row.AllTimeHigh)}`;
+        tooltip += `All Time High: ${formatCurrency(row.AllTimeHigh)}*`;
         if (row.AllTimeHighDate) {
           const athDate = parseDateForEasternDisplay(row.AllTimeHighDate);
           if (athDate) {
@@ -296,6 +296,7 @@ const getColumns = (rollupPeriod: RollupPeriod): ColumnConfig[] => [
       
       // Always include a help line at the bottom of the ATH tooltip
       if (tooltip) {
+        tooltip += `\n* ${ATH_EXPLANATION}`;
         tooltip += '\nClick to set ATH range start.';
       } else {
         tooltip = 'Click to set ATH range start.';
@@ -501,8 +502,10 @@ const renderAccountsPieCharts = (container: HTMLElement, accounts: AccountBalanc
   });
 };
 
-// Highest combined daily balance of the accounts shown, from the latest response (see AppDataAccess.GetCombinedAllTimeHigh)
-let currentCombinedATH: { Balance: number; PeriodEnd: string } | null = null;
+// Combined all-time high and drawdown of the accounts shown, from the latest response (see AppDataAccess.GetCombinedAllTimeHigh)
+type CombinedAllTimeHigh = { AllTimeHigh: number; PeriodEnd: string; Drawdown: number; DrawdownPct: number | null };
+let currentCombinedATH: CombinedAllTimeHigh | null = null;
+const ATH_EXPLANATION = 'Measured on net gain, so deposits, withdrawals and transfers don\'t count. The all-time high is the highest balance restated for money added or taken out since.';
 
 const renderStatsSection = (container: HTMLElement, accounts: AccountBalanceRow[], asOf: string, rollupPeriod: RollupPeriod) => {
   const statsWrapper = document.createElement('div');
@@ -567,14 +570,11 @@ const renderStatsSection = (container: HTMLElement, accounts: AccountBalanceRow[
     totalNetGainPct = totalNetGain / totalNetGainInvested;
   }
 
-  // Drawdown of the combined balance from its all-time high. The accounts' own highs fall on different days,
-  // so adding them up would overstate both.
-  const totalATH = currentCombinedATH?.Balance ?? null;
-  const totalATHDrawdown = totalATH !== null && balanceValues.length > 0 ? Math.max(0, totalATH - totalBalance) : null;
-  let totalATHDrawdownPct: number | null = null;
-  if (totalATH !== null && totalATH !== 0 && totalATHDrawdown !== null) {
-    totalATHDrawdownPct = totalATHDrawdown / totalATH;
-  }
+  // Combined drawdown from the all-time high, as of the latest day and measured on net gain like each account's, so
+  // deposits and withdrawals don't count. The accounts' own highs fall on different days, so adding them up would overstate it.
+  const totalATH = currentCombinedATH?.AllTimeHigh ?? null;
+  const totalATHDrawdown = currentCombinedATH?.Drawdown ?? null;
+  const totalATHDrawdownPct = currentCombinedATH?.DrawdownPct ?? null;
   const combinedATHDate = parseDateForEasternDisplay(currentCombinedATH?.PeriodEnd);
   const athDateLabel = combinedATHDate
     ? ` (${new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', year: 'numeric', month: 'short', day: 'numeric' }).format(combinedATHDate)})`
@@ -628,7 +628,7 @@ const renderStatsSection = (container: HTMLElement, accounts: AccountBalanceRow[
       <div class="card border-0 shadow-sm h-100 stats-card">
         <div class="card-body text-center">
           <div class="stats-icon mb-2">📊</div>
-          <h6 class="card-subtitle mb-2 text-muted text-uppercase small">ATH Drawdown</h6>
+          <h6 class="card-subtitle mb-2 text-muted text-uppercase small" title="${ATH_EXPLANATION}">ATH Drawdown</h6>
           <h3 class="card-title mb-1 fw-bold">${totalATHDrawdownPct !== null ? formatPercent(totalATHDrawdownPct) : '—'}</h3>
           <div class="small text-muted">Drawdown: ${totalATHDrawdown !== null ? formatCurrency(Math.round(totalATHDrawdown)) : '—'}<br>All Time High: ${totalATH !== null ? formatCurrency(totalATH) + athDateLabel : '—'}</div>
         </div>

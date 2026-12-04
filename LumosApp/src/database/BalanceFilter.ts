@@ -81,9 +81,9 @@ export class BalanceFilter {
       case 'NetGainPct':
         return `ab.NetGainPct ${direction}`;
       case 'DrawdownFromATH':
-        // Order by computed drawdown for the selected period (AllTimeHigh - Balance)
-        // Note: this expression relies on aliases used in the AccountHistory query (a and ab)
-        return `CASE WHEN ab.Balance IS NULL OR a.AllTimeHigh IS NULL THEN NULL ELSE (a.AllTimeHigh - ab.Balance) END ${direction}`;
+        // Order by the drawdown shown (as of the latest day, see DataAccess.RefreshAccountATH)
+        // Note: this expression relies on the Accounts alias used in the AccountHistory query (a)
+        return `a.DrawdownFromATH ${direction}`;
       case 'TransferAmount':
         return `ab.TransferAmount ${direction}`;
       case 'OrdersExecuted':
