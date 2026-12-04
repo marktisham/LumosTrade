@@ -8,7 +8,6 @@ import { Position } from '../../interfaces/Position';
 import { RoundUtil } from '../../utils/RoundUtil';
 import { DateUtils } from '../../utils/DateUtils';
 import { Instrument } from '../../interfaces/Instrument';
-import { DataAccess } from '../../database/DataAccess';
 import { ErrorHelper } from '../../utils/ErrorHelper';
 
 //
@@ -547,17 +546,6 @@ export class SCHResponseMapper {
         amount
       );
 
-      // For dividend transactions, look up symbol from Instruments table if not found
-      if (mappedType === TransactionType.Dividend && !tx.Symbol && tx.Description) {
-        const resolvedSymbol = await SCHResponseMapper.resolveTransactionSymbol(tx);
-        if (!resolvedSymbol) {
-          // Skip this dividend transaction if symbol cannot be resolved
-          continue;
-        }
-        // Update the constructed transaction with the resolved symbol
-        tx.Symbol = resolvedSymbol;
-      }
-
       // Apply filtering rules similar to E*TRADE
       if (!SCHResponseMapper.shouldIncludeTransaction(tx)) {
         continue;
@@ -582,41 +570,6 @@ export class SCHResponseMapper {
         `Not recorded automatically. If this was a transfer, record it so its value isn't counted as a gain or loss.`),
       'Schwab transaction import'
     );
-  }
-
-  /**
-   * Resolve a symbol for a dividend transaction by looking it up in the Instruments table.
-   * Returns the resolved symbol or null if not found.
-   * 
-   * @param tx - The Transaction object containing Description and optional Symbol
-   */
-  private static async resolveTransactionSymbol(tx: Transaction): Promise<string | null> {
-    try {
-      const description = tx.Description ?? '';
-      const payloadSymbol = tx.Symbol ?? null;
-
-      // Build search criteria: include payloadSymbol if it's non-empty, otherwise null
-      const symbolToSearch = (payloadSymbol && payloadSymbol.length > 0) ? payloadSymbol : null;
-      const instruments = await DataAccess.FindInstrument(new Instrument(symbolToSearch, null, description));
-      
-      if (instruments && instruments.length > 0) {
-        // Use the symbol from the first matching instrument
-        const resolvedSymbol = instruments[0].Symbol;
-        if (resolvedSymbol) {
-          return resolvedSymbol;
-        }
-      }
-      
-      // No match found - log error with instructions for admin
-      console.error(
-        `Failed to resolve symbol for dividend transaction (Payload symbol: ${payloadSymbol ?? 'null'}):\n${description}\n` +
-        `ACTION REQUIRED: An admin must insert a mapping row into the Instruments table!`
-      );
-      return null;
-    } catch (err) {
-      console.error(`Error resolving symbol from description "${tx.Description}":`, err);
-      return null;
-    }
   }
 
   /**

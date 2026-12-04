@@ -24,6 +24,20 @@ describe('SCHResponseMapper.mapTransactionsResponse', () => {
     expect(txs).toHaveLength(0);
   });
 
+  it('should skip a dividend without a symbol without looking it up or reporting an error', async () => {
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+    const txs = await SCHResponseMapper.mapTransactionsResponse([{
+      activityId: 138039779740,
+      time: '2026-12-04T11:07:49+0000',
+      type: 'DIVIDEND_OR_INTEREST',
+      description: 'SOME FUND WITH NO INSTRUMENT MAPPING',
+      netAmount: 12.5
+    }]);
+
+    expect(txs).toHaveLength(0);
+    expect(errorSpy).not.toHaveBeenCalled();
+  });
+
   it('should keep cash transfers', async () => {
     const txs = await SCHResponseMapper.mapTransactionsResponse([{
       activityId: 1234,
