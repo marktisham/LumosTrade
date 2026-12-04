@@ -432,59 +432,56 @@ export class AppDataAccess extends DataAccessBase {
           ${dateWhere}
           ORDER BY ${orderByClause}`;
       } else {
-            // Aggregate all accounts for each period. If a brokerId is specified, only include accounts for that broker.
-            if (filter.brokerId != null) {
-              dateWhere += ' AND a.BrokerID = ?';
-              query = `
-                SELECT
-                  NULL AS AccountID,
-                  ah.PeriodEnd AS PeriodEnd,
-                  SUM(ah.Balance) AS Balance,
-                  SUM(ah.OrdersExecuted) AS OrdersExecuted,
-                  SUM(ah.TransferAmount) AS TransferAmount,
-                  GROUP_CONCAT(DISTINCT ah.TransferDescription SEPARATOR ' | ') AS TransferDescription,
-                  MAX(ah.BalanceUpdateTime) AS BalanceUpdateTime,
-                  SUM(ah.BalanceChangeAmount) AS BalanceChangeAmount,
-                  CASE WHEN (SUM(ah.Balance) - SUM(ah.BalanceChangeAmount)) = 0 THEN NULL 
-                       ELSE SUM(ah.BalanceChangeAmount) / (SUM(ah.Balance) - SUM(ah.BalanceChangeAmount)) END AS BalanceChangePct,
-                  SUM(ah.InvestedAmount) AS InvestedAmount,
-                  SUM(ah.NetGain) AS NetGain,
-                  -- Only accounts that have a NetGain contribute to the denominator (NetGain is NULL when InvestedAmount <= 0)
-                  CASE WHEN COALESCE(SUM(CASE WHEN ah.NetGain IS NOT NULL THEN ah.InvestedAmount END), 0) = 0 THEN NULL 
-                       ELSE SUM(ah.NetGain) / SUM(CASE WHEN ah.NetGain IS NOT NULL THEN ah.InvestedAmount END) END AS NetGainPct,
-                  ah.RollupPeriod AS RollupPeriod,
-                  NULL AS Comment
-                FROM AccountHistory ah
-                JOIN Accounts a ON ah.AccountID = a.AccountID
-                ${dateWhere}
-                GROUP BY ah.PeriodEnd, ah.RollupPeriod
-                ORDER BY ${orderByClause}`;
-              queryParams.push(filter.brokerId);
-            } else {
-              query = `
-                SELECT
-                  NULL AS AccountID,
-                  PeriodEnd,
-                  SUM(Balance) AS Balance,
-                  SUM(OrdersExecuted) AS OrdersExecuted,
-                  SUM(TransferAmount) AS TransferAmount,
-                  GROUP_CONCAT(DISTINCT TransferDescription SEPARATOR ' | ') AS TransferDescription,
-                  MAX(BalanceUpdateTime) AS BalanceUpdateTime,
-                  SUM(BalanceChangeAmount) AS BalanceChangeAmount,
-                  CASE WHEN (SUM(Balance) - SUM(BalanceChangeAmount)) = 0 THEN NULL 
-                       ELSE SUM(BalanceChangeAmount) / (SUM(Balance) - SUM(BalanceChangeAmount)) END AS BalanceChangePct,
-                  SUM(InvestedAmount) AS InvestedAmount,
-                  SUM(NetGain) AS NetGain,
-                  -- Only accounts that have a NetGain contribute to the denominator (NetGain is NULL when InvestedAmount <= 0)
-                  CASE WHEN COALESCE(SUM(CASE WHEN NetGain IS NOT NULL THEN InvestedAmount END), 0) = 0 THEN NULL 
-                       ELSE SUM(NetGain) / SUM(CASE WHEN NetGain IS NOT NULL THEN InvestedAmount END) END AS NetGainPct,
-                  RollupPeriod,
-                  NULL AS Comment
-                FROM AccountHistory
-                ${dateWhere}
-                GROUP BY PeriodEnd, RollupPeriod
-                ORDER BY ${orderByClause}`;
-            }
+        // Combine all accounts (or one broker's accounts) for each period. Every account that has started by a
+        // period counts in it: an account with no record for the period (a failed refresh, or sparse early history)
+        // contributes its latest earlier balance, invested amount and net gain, so the total doesn't dip. Transfers,
+        // balance changes and order counts count only in the period they happened.
+        const brokerJoin = filter.brokerId != null ? 'JOIN Accounts a ON a.AccountID = ah.AccountID AND a.BrokerID = ?' : '';
+        const brokerParams = filter.brokerId != null ? [filter.brokerId] : [];
+        const current = 'ah.PeriodEnd = g.PeriodEnd';
+        const changeAmount = `SUM(CASE WHEN ${current} THEN ah.BalanceChangeAmount ELSE 0 END)`;
+        query = `
+          WITH dates AS (
+            SELECT DISTINCT PeriodEnd FROM AccountHistory ah ${brokerJoin} ${dateWhere}
+          ),
+          accts AS (
+            SELECT ah.AccountID, MIN(ah.PeriodEnd) AS FirstPeriodEnd
+            FROM AccountHistory ah ${brokerJoin}
+            WHERE ah.RollupPeriod = ?
+            GROUP BY ah.AccountID
+          ),
+          grid AS (
+            SELECT d.PeriodEnd, acc.AccountID,
+              (SELECT MAX(h.PeriodEnd) FROM AccountHistory h
+               WHERE h.AccountID = acc.AccountID AND h.RollupPeriod = ? AND h.PeriodEnd <= d.PeriodEnd) AS SourcePeriodEnd
+            FROM dates d
+            JOIN accts acc ON acc.FirstPeriodEnd <= d.PeriodEnd
+          )
+          SELECT
+            NULL AS AccountID,
+            g.PeriodEnd AS PeriodEnd,
+            SUM(ah.Balance) AS Balance,
+            SUM(CASE WHEN ${current} THEN ah.OrdersExecuted END) AS OrdersExecuted,
+            SUM(CASE WHEN ${current} THEN ah.TransferAmount END) AS TransferAmount,
+            GROUP_CONCAT(DISTINCT CASE WHEN ${current} THEN ah.TransferDescription END SEPARATOR ' | ') AS TransferDescription,
+            MAX(ah.BalanceUpdateTime) AS BalanceUpdateTime,
+            ${changeAmount} AS BalanceChangeAmount,
+            CASE WHEN (SUM(ah.Balance) - ${changeAmount}) = 0 THEN NULL
+                 ELSE ${changeAmount} / (SUM(ah.Balance) - ${changeAmount}) END AS BalanceChangePct,
+            SUM(ah.InvestedAmount) AS InvestedAmount,
+            SUM(ah.NetGain) AS NetGain,
+            -- Only accounts that have a NetGain contribute to the denominator (NetGain is NULL when InvestedAmount <= 0)
+            CASE WHEN COALESCE(SUM(CASE WHEN ah.NetGain IS NOT NULL THEN ah.InvestedAmount END), 0) = 0 THEN NULL
+                 ELSE SUM(ah.NetGain) / SUM(CASE WHEN ah.NetGain IS NOT NULL THEN ah.InvestedAmount END) END AS NetGainPct,
+            MAX(ah.RollupPeriod) AS RollupPeriod,
+            NULL AS Comment
+          FROM grid g
+          JOIN AccountHistory ah ON ah.AccountID = g.AccountID AND ah.RollupPeriod = ? AND ah.PeriodEnd = g.SourcePeriodEnd
+          GROUP BY g.PeriodEnd
+          ORDER BY ${orderByClause}`;
+        // dateWhere's parameters (rollup period, dates) follow the broker in the dates CTE.
+        const dateParams = queryParams.splice(0);
+        queryParams.push(...brokerParams, ...dateParams, ...brokerParams, filter.rollupPeriod, filter.rollupPeriod, filter.rollupPeriod);
       }
       
       const [rows] = await conn.query(query, queryParams);

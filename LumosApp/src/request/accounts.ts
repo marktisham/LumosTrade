@@ -188,11 +188,11 @@ export default async function accountsRequest(req: Request, res: Response) {
     
     // Auto-refresh balances on initial page load if we're on a trading day and missing today's balances
     if (!op && !periodEndParam) {
-      const now = new Date();
-      const isTradingDay = !DateUtils.IsWeekend(now);
+      // Use the Eastern date: the server runs in UTC, where Sunday evening is already Monday
+      const todayET = DateUtils.GetEasternToday();
+      const isTradingDay = !DateUtils.IsWeekend(new Date(todayET + 'T12:00:00Z'));
       
       if (isTradingDay) {
-        const todayET = DateUtils.GetEasternToday();
         
         // Quick check: do we have any balance records for today?
         const todayFilter = BalanceFilter.fromQueryParams(undefined, undefined, todayET, String(RollupPeriod.Daily));
