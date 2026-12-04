@@ -9,6 +9,7 @@ import { RoundUtil } from '../../utils/RoundUtil';
 import { DateUtils } from '../../utils/DateUtils';
 import { Instrument } from '../../interfaces/Instrument';
 import { DataAccess } from '../../database/DataAccess';
+import { ErrorHelper } from '../../utils/ErrorHelper';
 
 //
 // Response mapper for Charles Schwab API responses.
@@ -470,7 +471,14 @@ export class SCHResponseMapper {
       const rawType = (t.type ?? '').toString().trim();
       let mappedType: TransactionType | null = null;
 
-      if (rawType === 'DIVIDEND_OR_INTEREST' || rawType === 'RECEIVE_AND_DELIVER') {
+      if (rawType === 'RECEIVE_AND_DELIVER') {
+        // Securities moved in or out without a trade: an in-kind transfer between brokers or accounts, or a
+        // corporate action such as a split, merger or spin-off. These can't be told apart reliably, so nothing is
+        // recorded automatically; the position repair brings the share count in line as a buy or sell. Report it
+        // so a transfer can be recorded as one, otherwise its value shows as a gain or loss.
+        SCHResponseMapper.reportReceiveAndDeliver(t);
+        continue;
+      } else if (rawType === 'DIVIDEND_OR_INTEREST') {
         mappedType = TransactionType.Dividend;
       } else if (
         rawType === 'CASH_DISBURSEMENT' ||
@@ -559,6 +567,21 @@ export class SCHResponseMapper {
     }
 
     return transactions;
+  }
+
+  /**
+   * Log a Schwab RECEIVE_AND_DELIVER activity as an error, with the securities it moved.
+   */
+  private static reportReceiveAndDeliver(t: any): void {
+    const items = (Array.isArray(t.transferItems) ? t.transferItems : [])
+      .filter((item: any) => item?.instrument && item.instrument.assetType !== 'CURRENCY')
+      .map((item: any) => `${item.amount ?? '?'} ${item.instrument.symbol ?? item.instrument.description ?? '?'}`);
+    ErrorHelper.LogErrorForGCP(
+      new Error(`Schwab securities moved without a trade (RECEIVE_AND_DELIVER) on ${t.time ?? t.tradeDate ?? 'unknown date'}: ` +
+        `${items.join(', ') || 'no securities listed'}. ${t.description ?? ''} (activity ${t.activityId ?? '?'}). ` +
+        `Not recorded automatically. If this was a transfer, record it so its value isn't counted as a gain or loss.`),
+      'Schwab transaction import'
+    );
   }
 
   /**

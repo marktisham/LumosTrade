@@ -38,4 +38,20 @@ describe('SCHResponseMapper.mapTransactionsResponse', () => {
     expect(txs[0].Amount).toBe(50000);
   });
 
+  it('should report securities received or delivered without a trade instead of dropping them silently', async () => {
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+    const txs = await SCHResponseMapper.mapTransactionsResponse([{
+      activityId: 555,
+      time: '2026-06-01T15:00:00+0000',
+      type: 'RECEIVE_AND_DELIVER',
+      description: 'TRANSFER OF SECURITY',
+      netAmount: 0,
+      transferItems: [{ instrument: { assetType: 'COLLECTIVE_INVESTMENT', symbol: 'VOO' }, amount: 25 }]
+    }]);
+
+    expect(txs).toHaveLength(0);
+    expect(errorSpy).toHaveBeenCalledTimes(1);
+    expect(String(errorSpy.mock.calls[0][0])).toContain('25 VOO');
+  });
+
 });
