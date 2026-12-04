@@ -146,15 +146,20 @@ describe('OptionExpirationDate.toDate (midnight Eastern)', () => {
     expect(iso).toBe(new Date(Date.UTC(2025, 0, 15, 5, 0, 0)).toISOString());
   });
 
-  test('Jul 01 2025 -> should be 05:00 UTC (assume ET=UTC-5)', () => {
+  test('Jul 01 2025 (daylight time) -> should be 04:00 UTC', () => {
     const d = new OptionExpirationDate(2025, 7, 1, OptionExpiryType.MONTHLY);
     const iso = d.toDate().toISOString();
-    expect(iso).toBe(new Date(Date.UTC(2025, 6, 1, 5, 0, 0)).toISOString());
+    expect(iso).toBe(new Date(Date.UTC(2025, 6, 1, 4, 0, 0)).toISOString());
   });
 
   test('DST transition day (Mar 9 2025) midnight should be 05:00 UTC (pre-jump)', () => {
     const d = new OptionExpirationDate(2025, 3, 9, OptionExpiryType.MONTHLY);
     const iso = d.toDate().toISOString();
     expect(iso).toBe(new Date(Date.UTC(2025, 2, 9, 5, 0, 0)).toISOString());
+  });
+
+  test('DST end day (Nov 2 2025) midnight is still daylight time -> 04:00 UTC', () => {
+    const d = new OptionExpirationDate(2025, 11, 2, OptionExpiryType.MONTHLY);
+    expect(d.toDate().toISOString()).toBe('2025-11-02T04:00:00.000Z');
   });
 });

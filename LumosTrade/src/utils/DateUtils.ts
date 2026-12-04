@@ -139,27 +139,22 @@ export class DateUtils {
    * E.g. "2025-12-05" -> 2025-12-05 05:00:00 UTC (assuming EST)
    */
   public static GetEasternStartOfDayUTC(dateString: string): Date {
-    // Try EST (5 hours offset)
-    const d1 = new Date(dateString + 'T05:00:00Z');
-    const s1 = DateUtils.ToDateStringInTimeZone(d1, 'America/New_York');
-    if (s1 === dateString) return d1; 
-    
-    // Try EDT (4 hours offset)
-    const d2 = new Date(dateString + 'T04:00:00Z');
-    const s2 = DateUtils.ToDateStringInTimeZone(d2, 'America/New_York');
-    if (s2 === dateString) return d2; 
-    
-    // Fallback to d1 if something is weird
-    return d1;
+    // Midnight EDT is 04:00 UTC. In standard time 04:00 UTC is still the previous evening (11 PM EST),
+    // so midnight is 05:00 UTC instead. Checking 04:00 first matters: 05:00 UTC is 1 AM EDT, which is the same day.
+    const edt = new Date(dateString + 'T04:00:00Z');
+    if (DateUtils.ToDateStringInTimeZone(edt, 'America/New_York') === dateString) return edt;
+    return new Date(dateString + 'T05:00:00Z');
   }
 
   /**
-   * Returns the end of the day in UTC for a given Eastern Time date string (YYYY-MM-DD).
-   * This is effectively StartOfDay + 23:59:59.999
+   * Returns the end of the day in UTC for a given Eastern Time date string (YYYY-MM-DD):
+   * the instant before midnight Eastern of the next day. Days when the clocks change are 23 or 25 hours long.
    */
   public static GetEasternEndOfDayUTC(dateString: string): Date {
-      const start = this.GetEasternStartOfDayUTC(dateString);
-      return new Date(start.getTime() + 86400000 - 1);
+      const nextDay = new Date(dateString + 'T00:00:00Z');
+      nextDay.setUTCDate(nextDay.getUTCDate() + 1);
+      const nextStart = this.GetEasternStartOfDayUTC(nextDay.toISOString().substring(0, 10));
+      return new Date(nextStart.getTime() - 1);
   }
 
   /**
