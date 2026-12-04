@@ -247,6 +247,41 @@ export class DateFilter {
    * Supports values like 'TODAY', 'PRIOR_MONTH', 'LAST_15_DAYS', 'YTD', etc.
    * Returns an empty string for 'ALL' or invalid values.
    */
+  /**
+   * Return the milestone ID from a 'MILESTONE:<id>' date range value, or null if it is not one.
+   */
+  static parseMilestoneId(rangeValue: string | null | undefined): number | null {
+    if (!rangeValue || !rangeValue.startsWith('MILESTONE:')) {
+      return null;
+    }
+    const id = parseInt(rangeValue.substring('MILESTONE:'.length), 10);
+    return isNaN(id) ? null : id;
+  }
+
+  /**
+   * Convert a milestone's day range into UTC boundaries using ET day semantics.
+   * The end is exclusive (start of the day after DayEnd). An open-ended milestone runs through today.
+   */
+  static getMilestoneDateRange(dayStart: Date, dayEnd: Date | null | undefined): { start: Date; end: Date } {
+    const fmt = (date: Date) => date.toISOString().split('T')[0];
+    const lastDay = dayEnd ? new Date(dayEnd) : new Date(DateUtils.GetEasternToday() + 'T00:00:00Z');
+    const endExclusive = new Date(Date.UTC(lastDay.getUTCFullYear(), lastDay.getUTCMonth(), lastDay.getUTCDate() + 1));
+    return {
+      start: DateUtils.GetEasternStartOfDayUTC(fmt(new Date(dayStart))),
+      end: DateUtils.GetEasternStartOfDayUTC(fmt(endExclusive))
+    };
+  }
+
+  /**
+   * SQL condition fragment for an already-resolved UTC range (end exclusive).
+   */
+  static getSqlConditionForRange(columnName: string, range: { start: Date; end: Date }, tableAlias: string = ''): string {
+    const alias = tableAlias ? `${tableAlias}.` : '';
+    const startIso = range.start.toISOString().slice(0, 19).replace('T', ' ');
+    const endIso = range.end.toISOString().slice(0, 19).replace('T', ' ');
+    return `${alias}${columnName} >= '${startIso}' AND ${alias}${columnName} < '${endIso}'`;
+  }
+
   static getSqlConditionForDateRange(columnName: string, rangeValue: string, tableAlias: string = ''): string {
     const alias = tableAlias ? `${tableAlias}.` : '';
     const range = this.getDateRangeFromString(rangeValue);

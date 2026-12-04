@@ -244,6 +244,22 @@ const getMilestonePlotLines = (accountId: number | null, startDate: string | nul
   return plotLines;
 };
 
+// A period's gain is the balance change less money moved in or out of the account (deposits, withdrawals
+// and transfers). The balance change itself includes transfers, so it is not a gain on its own.
+const getPeriodGain = (row: { BalanceChangeAmount: number | null; TransferAmount: number | null }): number | null => {
+  if (row.BalanceChangeAmount === null || row.BalanceChangeAmount === undefined) return null;
+  return Number(row.BalanceChangeAmount) - Number(row.TransferAmount ?? 0);
+};
+
+// Percent gain for the period: gain over the balance at the start of the period (balance less the raw change).
+const getPeriodGainPct = (row: { Balance: number | null; BalanceChangeAmount: number | null; TransferAmount: number | null }): number | null => {
+  const gain = getPeriodGain(row);
+  if (gain === null || row.Balance === null || row.Balance === undefined) return null;
+  const startBalance = Number(row.Balance) - Number(row.BalanceChangeAmount);
+  if (!Number.isFinite(startBalance) || startBalance <= 0) return null;
+  return gain / startBalance;
+};
+
 // Column definitions
 const COLUMNS: ColumnConfig[] = [
   {
@@ -268,9 +284,10 @@ const COLUMNS: ColumnConfig[] = [
     isNumeric: true,
     sortable: true,
     formatter: (row) => {
-      if (row.BalanceChangeAmount === null) return '—';
-      const cls = row.BalanceChangeAmount > 0 ? 'val-positive' : (row.BalanceChangeAmount < 0 ? 'val-negative' : '');
-      return `<span class="${cls}">${formatCurrency(row.BalanceChangeAmount)}</span>`;
+      const gain = getPeriodGain(row);
+      if (gain === null) return '—';
+      const cls = gain > 0 ? 'val-positive' : (gain < 0 ? 'val-negative' : '');
+      return `<span class="${cls}">${formatCurrency(gain)}</span>`;
     }
   },
   {
@@ -280,9 +297,10 @@ const COLUMNS: ColumnConfig[] = [
     isNumeric: true,
     sortable: true,
     formatter: (row) => {
-      if (row.BalanceChangePct === null) return '—';
-      const cls = row.BalanceChangePct > 0 ? 'val-positive' : (row.BalanceChangePct < 0 ? 'val-negative' : '');
-      return `<span class="${cls}">${formatPercent(row.BalanceChangePct)}</span>`;
+      const pct = getPeriodGainPct(row);
+      if (pct === null) return '—';
+      const cls = pct > 0 ? 'val-positive' : (pct < 0 ? 'val-negative' : '');
+      return `<span class="${cls}">${formatPercent(pct)}</span>`;
     }
   },
   {
@@ -626,7 +644,8 @@ const initializeOrUpdateChart = (history: AccountHistoryBalanceRow[], appliedSta
     const gainData: [number, number][] = [];
 
     sortedHistory.forEach(row => {
-      if (row.PeriodEnd && row.BalanceChangeAmount !== null) {
+      const periodGain = getPeriodGain(row);
+      if (row.PeriodEnd && periodGain !== null) {
         let timestamp: number;
         if (typeof row.PeriodEnd === 'string' && row.PeriodEnd.includes('-')) {
           const [year, month, day] = row.PeriodEnd.split('-').map(Number);
@@ -634,7 +653,7 @@ const initializeOrUpdateChart = (history: AccountHistoryBalanceRow[], appliedSta
         } else {
           timestamp = new Date(row.PeriodEnd).getTime();
         }
-        gainData.push([timestamp, row.BalanceChangeAmount]);
+        gainData.push([timestamp, periodGain]);
       }
     });
 

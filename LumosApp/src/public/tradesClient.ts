@@ -445,6 +445,8 @@ const initializeOrUpdateChart = (trades: TradeRow[], groupBy: 'symbol' | 'symbol
     }
 
     const chartOptions: any = {
+      // Trade times are UTC instants; show them in market time rather than Highcharts' UTC default
+      time: { timezone: 'America/New_York' },
       chart: {
         type: 'bubble',
         backgroundColor: 'transparent',
@@ -936,8 +938,10 @@ const renderStatsSection = (container: HTMLElement, trades: TradeRow[], asOf: st
   
   // Calculate stats
   const totalTrades = trades.length;
-  const winningTrades = trades.filter(t => t.WinningTrade === true).length;
-  const losingTrades = trades.filter(t => t.WinningTrade === false).length;
+  // Win rate only counts closed trades; an open trade's outcome isn't known yet.
+  const closedTrades = trades.filter(t => t.Closed);
+  const winningTrades = closedTrades.filter(t => t.WinningTrade === true).length;
+  const losingTrades = closedTrades.filter(t => t.WinningTrade === false).length;
   const knownOutcomes = winningTrades + losingTrades;
   const winningPercent = knownOutcomes > 0 ? (winningTrades / knownOutcomes * 100).toFixed(1) : '—';
   

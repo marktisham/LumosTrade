@@ -107,7 +107,10 @@ export class ExpectedMovesFilter {
     const initialVal: InitialValueFilter = 
       initialValue === 'latest' ? 'latest' : 'initial';
     
-    const expiryTypeList = expiryTypes ? expiryTypes.split(',').filter(t => t.length > 0) : null;
+    // Expiry types are simple identifiers (e.g. WEEKLY); drop anything else so it can never reach SQL
+    const expiryTypeList = expiryTypes
+      ? expiryTypes.split(',').map(t => t.trim()).filter(t => /^[A-Za-z0-9_-]+$/.test(t))
+      : null;
     const symbolVal = symbol && symbol.trim().length > 0 ? symbol.trim().toUpperCase() : null;
     
     return new ExpectedMovesFilter(sortCol, sortDir, initialVal, expiryTypeList, symbolVal);

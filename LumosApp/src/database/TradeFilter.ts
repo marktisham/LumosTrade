@@ -51,6 +51,8 @@ export class TradeFilter {
   dateRange: string;
   closedState: ClosedStateFilter;
   groupBy: GroupByFilter;
+  // UTC range resolved by the request handler (e.g. for a 'MILESTONE:<id>' dateRange). Takes precedence over dateRange.
+  resolvedDateRange: { start: Date; end: Date } | null = null;
 
   constructor(
     sortColumn: TradeSortColumn = 'TradeID',
@@ -162,6 +164,18 @@ export class TradeFilter {
     return trimmed;
   }
 
+  /**
+   * Sanitize a list of symbols (e.g. from a symbol group), dropping any that are not valid symbols.
+   */
+  static sanitizeSymbolList(values: string[] | null | undefined): string[] {
+    if (!values) {
+      return [];
+    }
+    return values
+      .map(v => TradeFilter.sanitizeSymbol(v))
+      .filter((v): v is string => v !== null);
+  }
+
   static isValidGroupByFilter(value: string): value is GroupByFilter {
     return value === 'symbol' || value === 'symbolGroup';
   }
@@ -263,9 +277,13 @@ export class TradeFilter {
       conditions.push(`a.BrokerID = ${this.brokerId}`);
     }
 
-    if (this.symbols !== null && this.symbols.length > 0) {
-      const quotedSymbols = this.symbols.map(s => `'${s}'`).join(',');
+    const safeSymbols = TradeFilter.sanitizeSymbolList(this.symbols);
+    if (safeSymbols.length > 0) {
+      const quotedSymbols = safeSymbols.map(s => `'${s}'`).join(',');
       conditions.push(`${prefix}Symbol IN (${quotedSymbols})`);
+    } else if (this.symbols !== null && this.symbols.length > 0) {
+      // Every symbol in the list was invalid; match nothing rather than everything.
+      conditions.push('1 = 0');
     } else if (this.symbol !== null) {
       conditions.push(`${prefix}Symbol = '${this.symbol}'`);
     }
@@ -297,7 +315,7 @@ export class TradeFilter {
       dateRangeConditions.push(`${prefix}Closed = 0`);
       
       // For closed trades, apply date filter to CloseDate
-      const closedDateRange = DateFilter.getDateRangeFromString(this.dateRange);
+      const closedDateRange = this.resolvedDateRange ?? DateFilter.getDateRangeFromString(this.dateRange);
       if (closedDateRange) {
         const startIso = closedDateRange.start.toISOString().slice(0, 19).replace('T', ' ');
         const endIso = closedDateRange.end.toISOString().slice(0, 19).replace('T', ' ');

@@ -2,6 +2,7 @@ import { Request, Response } from 'express';
 import { Order, DataAccess } from 'lumostrade';
 import { OrderFilter } from '../database/OrderFilter';
 import { AppDataAccess } from '../database/AppDataAccess';
+import { DateFilter } from '../utils/DateFilter';
 
 export type OrderResponse = {
   OrderID: number | null;
@@ -108,6 +109,15 @@ export default async function ordersRequest(req: Request, res: Response) {
       }
     }
     
+    // Resolve a milestone date range into concrete ET day boundaries
+    const milestoneId = DateFilter.parseMilestoneId(typeof dateRange === 'string' ? dateRange : null);
+    if (milestoneId !== null) {
+      const milestone = await AppDataAccess.GetMilestone(milestoneId);
+      if (milestone && milestone.DayStart) {
+        filter.resolvedDateRange = DateFilter.getMilestoneDateRange(milestone.DayStart, milestone.DayEnd);
+      }
+    }
+
     // Fetch orders from database
     const orders = await AppDataAccess.GetOrders(filter);
     

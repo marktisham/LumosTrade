@@ -1,7 +1,7 @@
 // TradeHistoryFilter.ts
 // Encapsulates sorting and filter state for loading TradeHistory rows from the database
 
-import { RollupPeriod } from 'lumostrade';
+import { RollupPeriod, RollupUtils } from 'lumostrade';
 
 const VALID_SORT_COLUMNS = [
   'BrokerName',
@@ -113,7 +113,7 @@ export class TradeHistoryFilter {
         case 'Symbol':
           return `t.Symbol ${direction}`;
         case 'Closed':
-          return `t.Closed ${direction}`;
+          return `Closed ${direction}`;
         case 'PeriodGain':
           return `th.PeriodGain ${direction}`;
         case 'PeriodGainPct':
@@ -140,7 +140,7 @@ export class TradeHistoryFilter {
       case 'Symbol':
         return `t.Symbol ${direction}`;
       case 'Closed':
-        return `t.Closed ${direction}`;
+        return `Closed ${direction}`;
       case 'PeriodGain':
         return `th.PeriodGain ${direction}`;
       case 'PeriodGainPct':
@@ -163,17 +163,10 @@ export class TradeHistoryFilter {
     
     // Use either date range mode or single period mode
     if (this.startDate && this.endDate) {
+      // Include every period that overlaps the range: the end bound is the end of the rollup period
+      // that contains the end date (a week or month can end after the range's last day).
       conditions.push('th.PeriodEnd >= ?');
-      // For date ranges, be lenient with end date to include partial periods
-      // Use a buffer based on rollup period (35 days for monthly, 10 for weekly, 2 for daily)
-      // This ensures we capture periods that contain the end date but have PeriodEnd after it
-      if (this.rollupPeriod === 3) { // Monthly
-        conditions.push('th.PeriodEnd <= DATE_ADD(?, INTERVAL 35 DAY)');
-      } else if (this.rollupPeriod === 2) { // Weekly  
-        conditions.push('th.PeriodEnd <= DATE_ADD(?, INTERVAL 10 DAY)');
-      } else { // Daily
-        conditions.push('th.PeriodEnd <= DATE_ADD(?, INTERVAL 2 DAY)');
-      }
+      conditions.push('th.PeriodEnd <= ?');
     } else if (this.periodEnd) {
       conditions.push('th.PeriodEnd = ?');
     }
@@ -195,10 +188,12 @@ export class TradeHistoryFilter {
       conditions.push('t.Symbol = ?');
     }
 
+    // Open/closed is the trade's state at the end of each period (history rows of a trade that was
+    // closed by the period end have no open quantity), not its state today.
     if (this.closedState === 'open') {
-      conditions.push('t.Closed = FALSE');
+      conditions.push('th.OpenQuantityAtPeriodEnd IS NOT NULL');
     } else if (this.closedState === 'closed') {
-      conditions.push('t.Closed = TRUE');
+      conditions.push('th.OpenQuantityAtPeriodEnd IS NULL');
     }
 
     return conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
@@ -209,7 +204,7 @@ export class TradeHistoryFilter {
     
     // Add date parameters based on mode
     if (this.startDate && this.endDate) {
-      params.push(this.startDate, this.endDate);
+      params.push(this.startDate, TradeHistoryFilter.getPeriodEndContaining(this.rollupPeriod, this.endDate));
     } else if (this.periodEnd) {
       params.push(this.periodEnd);
     }
@@ -231,6 +226,20 @@ export class TradeHistoryFilter {
     }
 
     return params;
+  }
+
+  /**
+   * Return the end date (YYYY-MM-DD) of the rollup period that contains the given ET date.
+   */
+  static getPeriodEndContaining(rollupPeriod: RollupPeriod, dateStr: string): string {
+    // Noon UTC is the same calendar day in US Eastern Time
+    const date = new Date(dateStr + 'T12:00:00Z');
+    if (isNaN(date.getTime())) {
+      return dateStr;
+    }
+    const [, periodEnd] = RollupUtils.GetRollupPeriod(rollupPeriod, date);
+    // GetRollupPeriod snaps a weekend date back to the prior business day; never end before the requested date
+    return periodEnd > dateStr ? periodEnd : dateStr;
   }
 
   static isValidSortColumn(value: string): value is TradeHistorySortColumn {

@@ -2,6 +2,7 @@ import { Request, Response } from 'express';
 import { Trade, DataAccess } from 'lumostrade';
 import { TradeFilter } from '../database/TradeFilter';
 import { AppDataAccess } from '../database/AppDataAccess';
+import { DateFilter } from '../utils/DateFilter';
 
 export type TradeResponse = {
   TradeID: number | null;
@@ -128,6 +129,15 @@ export default async function tradesRequest(req: Request, res: Response) {
       }
     }
     
+    // Resolve a milestone date range into concrete ET day boundaries
+    const milestoneId = DateFilter.parseMilestoneId(typeof dateRange === 'string' ? dateRange : null);
+    if (milestoneId !== null) {
+      const milestone = await AppDataAccess.GetMilestone(milestoneId);
+      if (milestone && milestone.DayStart) {
+        filter.resolvedDateRange = DateFilter.getMilestoneDateRange(milestone.DayStart, milestone.DayEnd);
+      }
+    }
+
     const trades = await AppDataAccess.GetTrades(filter);
     let latestQuote: Date | null = null;
     try {

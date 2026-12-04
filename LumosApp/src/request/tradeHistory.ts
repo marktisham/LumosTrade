@@ -29,6 +29,10 @@ export type TradeHistoryRow = {
   BreakevenPriceAtPeriodEnd: number | null;
   RealizedGainAtPeriodEnd: number | null;
   UnrealizedGainAtPeriodEnd: number | null;
+  // Realized gain booked during this period (RealizedGainAtPeriodEnd is trade-to-date)
+  PeriodRealizedGain: number | null;
+  // CurrentValue of the trade's previous history record (the value PeriodGainPct is measured against)
+  PreviousCurrentValue: number | null;
 };
 
 type SortState = {
@@ -233,6 +237,8 @@ export default async function tradeHistoryRequest(req: Request, res: Response) {
       BreakevenPriceAtPeriodEnd: row.BreakevenPriceAtPeriodEnd,
       RealizedGainAtPeriodEnd: row.RealizedGainAtPeriodEnd,
       UnrealizedGainAtPeriodEnd: row.UnrealizedGainAtPeriodEnd,
+      PeriodRealizedGain: row.PeriodRealizedGain ?? null,
+      PreviousCurrentValue: row.PreviousCurrentValue ?? null,
     }));
 
     let latestQuote: Date | null = null;

@@ -41,6 +41,10 @@ type TradeHistoryRow = {
   BreakevenPriceAtPeriodEnd: number | null;
   RealizedGainAtPeriodEnd: number | null;
   UnrealizedGainAtPeriodEnd: number | null;
+  // Realized gain booked during this period (RealizedGainAtPeriodEnd is trade-to-date)
+  PeriodRealizedGain?: number | null;
+  // CurrentValue of the trade's previous history record (what PeriodGainPct is measured against)
+  PreviousCurrentValue?: number | null;
 };
 
 type SortDirection = 'asc' | 'desc';
@@ -612,18 +616,31 @@ const renderStatsSection = (container: HTMLElement, tradeHistory: TradeHistoryRo
   const currentCostAvg = avg(currentCostValues);
   const currentCostLargest = largest(currentCostValues);
 
-  // Compute total gain percentages using requested formula
-  // Period pct = totalPeriodGain / (sum(CurrentValue for period) - totalPeriodGain)
-  const periodValueValuesForPct = tradeHistory
-    .filter(t => Number.isFinite(Number(t.PeriodGain)))
-    .map(t => Number(t.CurrentValue))
-    .filter(Number.isFinite);
-  const totalPeriodValue = periodValueValuesForPct.reduce((sum, val) => sum + val, 0);
-  const periodDenominator = totalPeriodValue - totalPeriodGain;
-  const totalPeriodGainPct = periodDenominator !== 0 ? (totalPeriodGain / periodDenominator) : null;
+  // Gain percentages for the whole page, using the same bases as each row's own percentage.
+  const absNumber = (value: unknown): number => {
+    const n = Math.abs(Number(value));
+    return Number.isFinite(n) ? n : 0;
+  };
 
-  // Overall pct remains total TotalGain / sum(CurrentCost)
-  const totalTotalGainPct = totalCurrentCost !== 0 ? (totalTotalGain / totalCurrentCost) : null;
+  // Period pct: total period gain over the value held at the start of the period (each trade's previous
+  // record value), or the capital risked for a trade with no earlier record (opened during the period).
+  const periodBase = tradeHistory
+    .filter(t => Number.isFinite(Number(t.PeriodGain)))
+    .reduce((sum, t) => {
+      const previousValue = absNumber(t.PreviousCurrentValue);
+      return sum + (previousValue > 0 ? previousValue : absNumber(t.LargestRisk));
+    }, 0);
+  const totalPeriodGainPct = periodBase > 0 ? (totalPeriodGain / periodBase) : null;
+
+  // Total pct: total gain over current cost for trades open at the period end, or the capital risked for
+  // trades that were closed (their current cost is zero).
+  const totalBase = tradeHistory
+    .filter(t => Number.isFinite(Number(t.TotalGain)))
+    .reduce((sum, t) => {
+      const currentCost = absNumber(t.CurrentCost);
+      return sum + (!t.Closed && currentCost > 0 ? currentCost : absNumber(t.LargestRisk));
+    }, 0);
+  const totalTotalGainPct = totalBase > 0 ? (totalTotalGain / totalBase) : null;
 
   const periodAvgHtml = periodAvg != null ? `${formatCurrency(periodAvg)}${avgPeriodGainPct != null ? ' (' + formatPercent(avgPeriodGainPct) + ')' : ''}` : '—';
   const periodLargestHtml = periodLargest != null ? `${formatCurrency(periodLargest)}${Number.isFinite(periodLargestPct) ? ' (' + formatPercent(periodLargestPct as number) + ')' : ''}` : '—';
@@ -771,10 +788,14 @@ const renderChart = (container: HTMLElement, tradeHistory: TradeHistoryRow[], ch
     
     tradeHistory.forEach(row => {
       const periodGain = typeof row.PeriodGain === 'string' ? parseFloat(row.PeriodGain) : row.PeriodGain;
-      const realizedRaw = row.RealizedGainAtPeriodEnd;
-      const unrealizedRaw = row.UnrealizedGainAtPeriodEnd;
-      const realized = typeof realizedRaw === 'string' ? parseFloat(realizedRaw) : realizedRaw;
-      const unrealized = typeof unrealizedRaw === 'string' ? parseFloat(unrealizedRaw) : unrealizedRaw;
+      // Split the period's gain into realized gain booked during the period and the remainder (change in
+      // unrealized gain). RealizedGainAtPeriodEnd/UnrealizedGainAtPeriodEnd are trade-to-date totals, so
+      // they must not be used as the period's gain.
+      const periodRealizedRaw = row.PeriodRealizedGain;
+      const realized = typeof periodRealizedRaw === 'string' ? parseFloat(periodRealizedRaw) : (periodRealizedRaw ?? null);
+      const unrealized = (realized !== null && realized !== undefined && !isNaN(realized) && periodGain !== null && periodGain !== undefined && !isNaN(periodGain))
+        ? periodGain - realized
+        : null;
       
       if (periodGain === null || periodGain === undefined || isNaN(periodGain)) {
         return;
@@ -1043,10 +1064,14 @@ const renderChart = (container: HTMLElement, tradeHistory: TradeHistoryRow[], ch
     
     tradeHistory.forEach(row => {
       const periodGain = typeof row.PeriodGain === 'string' ? parseFloat(row.PeriodGain) : row.PeriodGain;
-      const realizedRaw = row.RealizedGainAtPeriodEnd;
-      const unrealizedRaw = row.UnrealizedGainAtPeriodEnd;
-      const realized = typeof realizedRaw === 'string' ? parseFloat(realizedRaw) : realizedRaw;
-      const unrealized = typeof unrealizedRaw === 'string' ? parseFloat(unrealizedRaw) : unrealizedRaw;
+      // Split the period's gain into realized gain booked during the period and the remainder (change in
+      // unrealized gain). RealizedGainAtPeriodEnd/UnrealizedGainAtPeriodEnd are trade-to-date totals, so
+      // they must not be used as the period's gain.
+      const periodRealizedRaw = row.PeriodRealizedGain;
+      const realized = typeof periodRealizedRaw === 'string' ? parseFloat(periodRealizedRaw) : (periodRealizedRaw ?? null);
+      const unrealized = (realized !== null && realized !== undefined && !isNaN(realized) && periodGain !== null && periodGain !== undefined && !isNaN(periodGain))
+        ? periodGain - realized
+        : null;
       
       if (periodGain === null || periodGain === undefined || isNaN(periodGain)) {
         return;

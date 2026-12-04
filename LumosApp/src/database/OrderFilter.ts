@@ -4,7 +4,7 @@
  */
 
 import { DateFilter, DateFilterValue } from '../utils/DateFilter';
-import { SortDirection } from './TradeFilter';
+import { SortDirection, TradeFilter } from './TradeFilter';
 
 // Valid sortable columns to prevent SQL injection
 const VALID_SORT_COLUMNS = [
@@ -57,6 +57,8 @@ export class OrderFilter {
   dateRange: string;
   // Specific date filter for ExecutedTime (YYYY-MM-DD format, takes precedence over dateRange)
   executedDate: string | null;
+  // UTC range resolved by the request handler (e.g. for a 'MILESTONE:<id>' dateRange). Takes precedence over dateRange.
+  resolvedDateRange: { start: Date; end: Date } | null = null;
 
   constructor(
     sortColumn: OrderSortColumn = 'OrderID',
@@ -287,10 +289,14 @@ export class OrderFilter {
       conditions.push(`a.BrokerID = ${this.brokerId}`);
     }
 
-    if (this.symbols !== null && this.symbols.length > 0) {
-      // Multiple symbols filter
-      const quotedSymbols = this.symbols.map(s => `'${s}'`).join(',');
+    const safeSymbols = TradeFilter.sanitizeSymbolList(this.symbols);
+    if (safeSymbols.length > 0) {
+      // Multiple symbols filter (each symbol validated, safe to interpolate)
+      const quotedSymbols = safeSymbols.map(s => `'${s}'`).join(',');
       conditions.push(`${prefix}Symbol IN (${quotedSymbols})`);
+    } else if (this.symbols !== null && this.symbols.length > 0) {
+      // Every symbol in the list was invalid; match nothing rather than everything.
+      conditions.push('1 = 0');
     } else if (this.symbol !== null) {
       // Symbol has been pre-validated and sanitized, safe to interpolate
       conditions.push(`${prefix}Symbol = '${this.symbol}'`);
@@ -347,6 +353,9 @@ export class OrderFilter {
       if (specificDateCondition) {
         conditions.push(specificDateCondition);
       }
+    } else if (this.resolvedDateRange) {
+      // Date range resolved by the caller (e.g. a milestone)
+      conditions.push(DateFilter.getSqlConditionForRange('ExecutedTime', this.resolvedDateRange, tableAlias));
     } else if (this.dateRange && this.dateRange !== 'ALL') {
       const dateRangeCondition = DateFilter.getSqlConditionForDateRange('ExecutedTime', this.dateRange, tableAlias);
       if (dateRangeCondition) {

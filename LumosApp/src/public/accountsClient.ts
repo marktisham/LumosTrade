@@ -305,7 +305,7 @@ const getColumns = (rollupPeriod: RollupPeriod): ColumnConfig[] => [
   },
   {
     key: 'TransferAmount',
-    label: 'Daily Transfers',
+    label: getColumnLabel('TransferAmount', rollupPeriod),
     dataType: 'number',
     isNumeric: true,
     sortable: true,
@@ -526,15 +526,22 @@ const renderStatsSection = (container: HTMLElement, accounts: AccountBalanceRow[
     .filter((b): b is number => b !== null);
   const totalBalance = balanceValues.reduce((sum, val) => sum + val, 0);
 
+  // The period's gain is the balance change less money moved in or out of the account (deposits,
+  // withdrawals and transfers), which changes the balance without being a gain or loss.
   const dailyChangeValues = accounts
-    .map(a => a.BalanceChangeAmount)
-    .filter((c): c is number => c !== null);
+    .filter(a => a.BalanceChangeAmount !== null)
+    .map(a => (a.BalanceChangeAmount as number) - (a.TransferAmount ?? 0));
   const totalDailyChange = dailyChangeValues.reduce((sum, val) => sum + val, 0);
+  // Balance at the start of the period: current balance less the raw balance change
+  const prevTotal = accounts
+    .filter(a => a.BalanceChangeAmount !== null && a.Balance !== null)
+    .reduce((sum, a) => sum + (a.Balance as number) - (a.BalanceChangeAmount as number), 0);
 
-  const netGainValues = accounts
-    .map(a => a.NetGain)
-    .filter((g): g is number => g !== null);
+  // Only accounts with a net gain count toward the invested total, so the percentage compares like with like
+  const netGainAccounts = accounts.filter(a => a.NetGain !== null && a.InvestedAmount !== null);
+  const netGainValues = netGainAccounts.map(a => a.NetGain as number);
   const totalNetGain = netGainValues.reduce((sum, val) => sum + val, 0);
+  const totalNetGainInvested = netGainAccounts.reduce((sum, a) => sum + (a.InvestedAmount as number), 0);
 
   const investedValues = accounts
     .map(a => a.InvestedAmount)
@@ -543,20 +550,17 @@ const renderStatsSection = (container: HTMLElement, accounts: AccountBalanceRow[
 
   const isProfitable = totalNetGain > 0;
 
-  // Compute overall balance percent change for the day.
-  // We treat the day's percent change as: totalDailyChange / previousTotalBalance,
-  // where previousTotalBalance = totalBalance - totalDailyChange (i.e. balance at start of day).
-  // If previous total is zero (edge case), we avoid division-by-zero and show '—'.
+  // Overall percent gain for the period: gain / balance at the start of the period.
+  // If the starting balance is zero (edge case), avoid division-by-zero and show '—'.
   let totalBalancePct: number | null = null;
-  const prevTotal = totalBalance - totalDailyChange;
-  if (prevTotal !== 0) {
+  if (prevTotal > 0) {
     totalBalancePct = totalDailyChange / prevTotal;
   }
   
   // Compute total net gain percent (totalNetGain / totalInvested)
   let totalNetGainPct: number | null = null;
-  if (totalInvested !== 0) {
-    totalNetGainPct = totalNetGain / totalInvested;
+  if (totalNetGainInvested > 0) {
+    totalNetGainPct = totalNetGain / totalNetGainInvested;
   }
 
   // Compute ATH drawdown totals
