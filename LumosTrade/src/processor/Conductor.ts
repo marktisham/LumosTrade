@@ -19,16 +19,22 @@ export enum AccountOperationType {
 
 export class ConductorError {
 	private failures: Array<{ account: Account; error: Error }> = [];
+	private message: string | null;
 
-	constructor(failures: Array<{ account: Account; error: Error }>) {
+	// message: a failure that isn't tied to one account, such as the operation not running at all.
+	constructor(failures: Array<{ account: Account; error: Error }>, message: string | null = null) {
 		this.failures = failures;
+		this.message = message;
 	}
 
 	public HasErrors(): boolean {
-		return this.failures.length > 0;
+		return this.failures.length > 0 || this.message != null;
 	}
 
 	public FormatFailures(): string | null {
+		if (this.message != null) {
+			return this.message;
+		}
 		if (this.failures.length === 0) {
 			return null;
 		}
@@ -44,6 +50,23 @@ export class ConductorError {
 }
 
 export class Conductor {
+	// Broker refreshes and balance refreshes import transactions and write account history. Two at once, from the
+	// nightly job and the web app, or from two app instances, could record the same transfer or order twice.
+	private static readonly REFRESH_LOCK = 'lumos-broker-refresh';
+	// How long the nightly (full) refresh waits for a refresh already running (they take 15-80s); short enough to finish
+	// within the 300s Cloud Run request timeout. Web app refreshes don't wait.
+	private static readonly FULL_REFRESH_LOCK_WAIT_SECONDS = 120;
+
+	// Run a refresh while holding the refresh lock. If another refresh holds it past waitSeconds, report that instead.
+	private static async WithRefreshLock(operationType: AccountOperationType, waitSeconds: number, fn: () => Promise<ConductorError>): Promise<ConductorError> {
+		const outcome = await DataAccess.WithNamedLock(this.REFRESH_LOCK, waitSeconds, fn);
+		if (!outcome.acquired) {
+			console.warn(`${operationType} skipped: another broker refresh is already running.`);
+			return new ConductorError([], 'Another broker refresh is already running. Try again when it finishes.');
+		}
+		return outcome.result;
+	}
+
 	// Execute an operation across all broker accounts
 	// operationType: the type of operation to perform on each account
 	// fastMode: when true, prioritizes a fast refresh/parallel processing. May not process less-critical operations.
@@ -228,6 +251,11 @@ export class Conductor {
 	// retryCount: number of times to retry failed accounts. If 0, no retries are performed. Succeeded accounts will not be retried.
 	// Returns a ConductorError containing any failures that occurred during processing.
 	public static async RefreshTheWorld(fastMode: boolean = true, retryCount: number = 2): Promise<ConductorError> {
+		const waitSeconds = fastMode ? 0 : this.FULL_REFRESH_LOCK_WAIT_SECONDS;
+		return this.WithRefreshLock(AccountOperationType.ResyncBrokers, waitSeconds, () => this.RefreshTheWorldUnlocked(fastMode, retryCount));
+	}
+
+	private static async RefreshTheWorldUnlocked(fastMode: boolean, retryCount: number): Promise<ConductorError> {
 		// Always fast mode for demo mode. Where we're going we don't need roads...
 		if (LumosStateHelper.IsDemoMode()) {
 			console.log('Demo mode detected, forcing fastMode=true for RefreshTheWorld.');
@@ -246,7 +274,8 @@ export class Conductor {
 	// retryCount: number of times to retry failed accounts (0 = no retries). (succeeded accounts will not retry)
 	// Returns a ConductorError containing any failures that occurred during processing.
 	public static async RefreshAccountBalances(retryCount: number = 2): Promise<ConductorError> {
-		return this.ExecuteOperation(AccountOperationType.RefreshAccountBalances, true, retryCount);
+		return this.WithRefreshLock(AccountOperationType.RefreshAccountBalances, 0,
+			() => this.ExecuteOperation(AccountOperationType.RefreshAccountBalances, true, retryCount));
 	}
 
 	// Refresh quotes for all brokers/accounts in parallel
