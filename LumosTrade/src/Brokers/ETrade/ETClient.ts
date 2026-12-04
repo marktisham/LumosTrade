@@ -218,6 +218,10 @@ export class ETClient implements BrokerClient {
    * implementation that attempts an API call and falls back to a best-effort estimate
    * if the response doesn't include expected fields.
    */
+  SupportsPlacingOrders(): boolean {
+    return true;
+  }
+
   async PreviewOrder(account: Account, order: PlaceOrderDetail): Promise<PreviewOrderResponse | null> {
     try {
       await this.initialize();

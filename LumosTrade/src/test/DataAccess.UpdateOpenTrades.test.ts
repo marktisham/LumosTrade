@@ -7,22 +7,29 @@ import { RoundUtil } from '../utils/RoundUtil';
 const TEST_ACCOUNT_ID = -1;
 let account: Account;
 
-beforeAll(async () => {
-  account = await DataAccess.EnsureTestAccount(TEST_ACCOUNT_ID);
-  if (!account.Closed) {
-    throw new Error(`Test account ${TEST_ACCOUNT_ID} has Closed=false, indicating a potential ID collision with a real account. Please verify the test account ID.`);
-  }
-});
+// Integration test: it writes trades and quotes for test account -1 in the configured database. It runs only when
+// asked for (npm run test:integration), against a development database, so a normal test run never touches one.
+const RUN_INTEGRATION = process.env.LUMOS_INTEGRATION_TESTS === '1';
+const describeIntegration = RUN_INTEGRATION ? describe : describe.skip;
 
-afterEach(async () => {
-  await cleanup();
-});
+if (RUN_INTEGRATION) {
+  beforeAll(async () => {
+    account = await DataAccess.EnsureTestAccount(TEST_ACCOUNT_ID);
+    if (!account.Closed) {
+      throw new Error(`Test account ${TEST_ACCOUNT_ID} has Closed=false, indicating a potential ID collision with a real account. Please verify the test account ID.`);
+    }
+  });
 
-afterAll(async () => {
-  await cleanup();
-  // Close the database connection pool to prevent Jest from hanging
-  await DataAccess.closePool();
-});
+  afterEach(async () => {
+    await cleanup();
+  });
+
+  afterAll(async () => {
+    await cleanup();
+    // Close the database connection pool to prevent Jest from hanging
+    await DataAccess.closePool();
+  });
+}
 
 async function cleanup() {
   await DataAccess.DeleteAllTrades(account);
@@ -57,7 +64,7 @@ function createTrade(symbol: string, long: boolean, qty: number, entry: number, 
   });
 }
 
-describe('DataAccess.UpdateOpenTradesWithLatestQuotes (integration)', () => {
+describeIntegration('DataAccess.UpdateOpenTradesWithLatestQuotes (integration)', () => {
 
   describe('Long trades', () => {
     test('quote update: UnrealizedGain and TotalGain set from price', async () => {

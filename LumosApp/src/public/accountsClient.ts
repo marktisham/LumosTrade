@@ -577,7 +577,7 @@ const renderStatsSection = (container: HTMLElement, accounts: AccountBalanceRow[
   const totalATHDrawdownPct = currentCombinedATH?.DrawdownPct ?? null;
   const combinedATHDate = parseDateForEasternDisplay(currentCombinedATH?.PeriodEnd);
   const athDateLabel = combinedATHDate
-    ? ` (${new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', year: 'numeric', month: 'short', day: 'numeric' }).format(combinedATHDate)})`
+    ? `<br>${new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', year: 'numeric', month: 'short', day: 'numeric' }).format(combinedATHDate)}`
     : '';
 
   const statsContent = document.createElement('div');
@@ -630,7 +630,7 @@ const renderStatsSection = (container: HTMLElement, accounts: AccountBalanceRow[
           <div class="stats-icon mb-2">📊</div>
           <h6 class="card-subtitle mb-2 text-muted text-uppercase small" title="${ATH_EXPLANATION}">ATH Drawdown</h6>
           <h3 class="card-title mb-1 fw-bold">${totalATHDrawdownPct !== null ? formatPercent(totalATHDrawdownPct) : '—'}</h3>
-          <div class="small text-muted">Drawdown: ${totalATHDrawdown !== null ? formatCurrency(Math.round(totalATHDrawdown)) : '—'}<br>All Time High: ${totalATH !== null ? formatCurrency(totalATH) + athDateLabel : '—'}</div>
+          <div class="small text-muted">Drawdown: ${totalATHDrawdown !== null ? formatCurrency(Math.round(totalATHDrawdown)) : '—'}<br>All Time High: ${totalATH !== null ? formatCurrency(totalATH) : '—'}${totalATH !== null ? athDateLabel : ''}</div>
         </div>
       </div>
     </div>

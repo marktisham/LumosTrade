@@ -4,7 +4,8 @@
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
   "scripts": {
-    "test": "NODE_ENV=development NODE_OPTIONS='--experimental-vm-modules' jest"
+    "test": "NODE_ENV=development NODE_OPTIONS='--experimental-vm-modules' jest",
+    "test:integration": "LUMOS_INTEGRATION_TESTS=1 NODE_ENV=development NODE_OPTIONS='--experimental-vm-modules' jest src/test/DataAccess"
   },
   "keywords": [],
   "author": "",
