@@ -33,7 +33,7 @@ function createQuote(symbol: string, price: number, lastUpdated?: Date): Quote {
   return new Quote(0, TEST_ACCOUNT_ID, symbol, price, lastUpdated ?? new Date());
 }
 
-function createTrade(symbol: string, long: boolean, qty: number, entry: number, largestRisk = 1000, realizedGain = 0): Trade {
+function createTrade(symbol: string, long: boolean, qty: number, entry: number, largestRisk = 1000, realizedGain = 0, avgEntryPrice: number | null = null): Trade {
   return new Trade({
     AccountID: TEST_ACCOUNT_ID,
     TradeID: null,
@@ -52,7 +52,8 @@ function createTrade(symbol: string, long: boolean, qty: number, entry: number, 
     LargestRisk: largestRisk,
     TotalFees: 0,
     TotalOrderCount: 1,
-    RealizedGain: realizedGain
+    RealizedGain: realizedGain,
+    AvgEntryPrice: avgEntryPrice
   });
 }
 
@@ -156,6 +157,22 @@ describe('DataAccess.UpdateOpenTradesWithLatestQuotes (integration)', () => {
       expect(updated.TotalGain).toBe(expectedTotalGain);
       expect(updated.TotalGainPct).toBeCloseTo(Number(expectedTotalGain) / 2000, 6);
       expect(updated.WinningTrade).toBe(true);
+    });
+
+    test('partial exit: UnrealizedGain uses AvgEntryPrice so RealizedGain is counted once', async () => {
+      // Bought 20 @ 100, sold 10 @ 125: realized 250, net cost 750 on the 10 left, break-even 75.
+      const trade = createTrade('LONGPART', true, 10, 75, 2000, 250, 100);
+      await DataAccess.TradeInsert(account, trade);
+
+      await DataAccess.RefreshQuotes([createQuote('LONGPART', 120)], account);
+      await DataAccess.UpdateOpenTradesWithLatestQuotes(account);
+
+      const updated = (await DataAccess.GetOpenTrades(account)).find(t => t.TradeID === trade.TradeID)!;
+
+      expect(updated.UnrealizedGain).toBe(RoundUtil.RoundForDB(10 * (120 - 100)));
+      expect(updated.RealizedGain).toBe(RoundUtil.RoundForDB(250));
+      expect(updated.TotalGain).toBe(RoundUtil.RoundForDB(200 + 250));
+      expect(updated.CurrentCost).toBe(RoundUtil.RoundForDB(10 * 75));
     });
   });
 

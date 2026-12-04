@@ -3,127 +3,233 @@ import { Order } from '../../interfaces/Order';
 import { OrderAction, OrderActionBuy, OrderActionSell, OrderActionBuyToCover, OrderActionSellShort } from '../../interfaces/OrderAction';
 import { Account } from '../../interfaces/Account';
 import { Position } from '../../interfaces/Position';
+import { Quote } from '../../interfaces/Quote';
 import { RoundUtil } from '../../utils/RoundUtil';
-import { Trade } from '../..';
+import { Trade } from '../../interfaces/Trade';
 
+export interface SplitMatch {
+  /** Multiplier applied to share quantities (2 for a 2:1 split, 1/3 for a 1:3 reverse split). */
+  factor: number;
+  /** Human readable ratio, e.g. "2:1" or "1:3". */
+  label: string;
+}
 
 export class RepairOneOpenTrade {
 
+  public static readonly REPAIR_ORDER_COMMENT_PREFIX = 'Incremental repair order';
+  public static readonly MISSING_ORDER_COMMENT_PREFIX = 'Synthetic order created';
+
   private static readonly REPAIR_ORDER_OFFSET_MS = 1000;
 
-  public static async Repair(account : Account, trade: Trade, targetQty: number, targetPrice: number | null) : Promise<boolean> {
-    let orders: Order[] = await DataAccess.GetOrdersForTrade(account, trade);
+  // Split detection limits. A quantity change only counts as a split when the broker's total cost
+  // basis is unchanged; a transfer or an untracked buy/sell moves the basis along with the quantity.
+  private static readonly MAX_SPLIT_RATIO = 50;
+  private static readonly SPLIT_QUANTITY_TOLERANCE_SHARES = 1;
+  private static readonly SPLIT_QUANTITY_TOLERANCE_PCT = 0.005;
+  private static readonly SPLIT_BASIS_TOLERANCE_PCT = 0.35;
+
+  // An order amount may differ from quantity * price by up to this much before it is restated.
+  private static readonly ORDER_AMOUNT_TOLERANCE = 0.5;
+
+  /**
+   * Bring an open trade in line with the quantity the broker reports.
+   *
+   * The current quantity is taken from every order TradeImport would use for this trade, including
+   * orders that are not assigned to it yet, so a repair that is already pending is not repeated.
+   * A stock split is applied by rescaling the existing orders. Any other difference becomes a single
+   * order at the market price, which leaves the trade's cost basis and gains undistorted.
+   * Nothing is done when the orders already overshoot the position, since adding another order
+   * would only compound whatever is stopping the pending ones from being assigned.
+   *
+   * @param targetQty signed broker quantity (negative for a short position, 0 when the position is gone)
+   * @param brokerAvgCost the broker's average cost per share, used only to recognize splits
+   * @param quote latest quote for the symbol, used to price the repair order
+   * @returns true when orders were changed and trades need to be re-imported
+   */
+  public static async Repair(account: Account, trade: Trade, targetQty: number, brokerAvgCost: number | null, quote: Quote | null): Promise<boolean> {
+    let orders: Order[] = (await DataAccess.GetOrdersForOpenTrade(account, trade))
+      .filter(o => o.Action.IsLongTrade() === trade.LongTrade);
     if (orders.length === 0) {
       throw new Error(`No orders found for trade ${trade.TradeID} in account ${account.Name} (${account.AccountID}).`);
     }
-    if (targetQty<0) {
-      throw new Error(`Invalid target quantity ${targetQty} for trade ${trade.TradeID} in account ${account.Name} (${account.AccountID}).`);
-    }
-    else if (targetQty > 0 && (targetPrice === null || targetPrice === undefined || targetPrice<=0))  {
-        throw new Error(`Invalid target cost ${targetPrice} for trade ${trade.TradeID} in account ${account.Name} (${account.AccountID}).`);
+    if ((trade.LongTrade && targetQty < 0) || (!trade.LongTrade && targetQty > 0)) {
+      throw new Error(`Target quantity ${targetQty} does not match the direction of trade ${trade.TradeID} in account ${account.Name} (${account.AccountID}).`);
     }
 
-    let tradeTotals = this.calculateTradeTotals(orders);
-    let deltaOrder: Order = this.createDeltaOrder(orders, tradeTotals.currentQty, tradeTotals.currentTotalCost, targetQty, targetPrice);
-    await DataAccess.OrderInsert(account, deltaOrder);
+    let currentQty = this.calculateSignedQuantity(orders);
+    if (RoundUtil.EqualWithinPrecision(currentQty, targetQty)) {
+      console.log(`Repair skipped: orders for ${trade.Symbol} in account ${account.AccountID} already total the target quantity ${targetQty}.`);
+      return false;
+    }
 
-    console.log(`Repair inserted manually adjusted order: AccountID ${account.AccountID}, Symbol: ${deltaOrder.Symbol}, Action: ${deltaOrder.Action.GetActionType()}, Qty: ${deltaOrder.Quantity}, Price: ${deltaOrder.ExecutedPrice.toFixed(4)}, Date: ${deltaOrder.ExecutedTime.toISOString()}. Trade target qty: ${targetQty}, target price: ${targetPrice}.`);
-    return true;
-}
+    if ((trade.LongTrade && currentQty < 0) || (!trade.LongTrade && currentQty > 0)) {
+      console.warn(`Repair skipped: orders for ${trade.Symbol} in account ${account.Name} (${account.AccountID}) total ${currentQty}, which is past zero for trade ${trade.TradeID}. Orders waiting to be assigned to a trade need to be cleaned up first.`);
+      return false;
+    }
 
-
-  /**
-   * Calculate running quantity and total cost for the trade.
-   */
-  private static calculateTradeTotals(orders: Order[]): { currentQty: number; currentTotalCost: number } {
-    let currentQty = 0;
-    let currentTotalCost = 0;
-
-    for (const order of orders) {
-      if (order.Action.IsBuy() || order.Action.IsBuyToCover()) {
-        currentQty += order.Quantity;
-        currentTotalCost += order.Quantity * order.ExecutedPrice;
-      } else if (order.Action.IsSell() || order.Action.IsSellShort()) {
-        currentQty -= order.Quantity;
-        currentTotalCost -= order.Quantity * order.ExecutedPrice;
+    const split = this.detectSplit(orders, currentQty, targetQty, brokerAvgCost);
+    if (split) {
+      for (const order of orders) {
+        this.applySplitToOrder(order, split);
+        await DataAccess.UpdateOrder(account, order);
       }
+      currentQty = this.calculateSignedQuantity(orders);
+      console.log(`Repair applied ${split.label} split to ${orders.length} orders: AccountID ${account.AccountID}, Symbol: ${trade.Symbol}. Quantity is now ${currentQty}, target ${targetQty}.`);
     }
 
-    return { currentQty, currentTotalCost };
+    if (!RoundUtil.EqualWithinPrecision(currentQty, targetQty)) {
+      const price = this.selectRepairPrice(orders, quote);
+      const deltaOrder = this.createDeltaOrder(orders, currentQty, targetQty, price, new Date());
+      await DataAccess.OrderInsert(account, deltaOrder);
+      console.log(`Repair inserted manually adjusted order: AccountID ${account.AccountID}, Symbol: ${deltaOrder.Symbol}, Action: ${deltaOrder.Action.GetActionType()}, Qty: ${deltaOrder.Quantity}, Price: ${deltaOrder.ExecutedPrice.toFixed(4)}, Date: ${deltaOrder.ExecutedTime.toISOString()}. Trade target qty: ${targetQty}.`);
+    } else if (orders.every(o => o.TradeID != null)) {
+      // Nothing new for TradeImport to pick up, so restate the trade from its rescaled orders here.
+      const restated = Trade.CreateOpenTradeFromOrders(orders, account, quote);
+      await DataAccess.UpsertTrade(account, restated);
+    }
+
+    return true;
   }
 
   /**
-   * Create the delta order to adjust the position.
+   * Net signed share quantity of the orders: positive for a long position, negative for a short one.
+   */
+  private static calculateSignedQuantity(orders: Order[]): number {
+    let qty = 0;
+    for (const order of orders) {
+      if (order.Action.IsBuy() || order.Action.IsBuyToCover()) {
+        qty += order.Quantity;
+      } else {
+        qty -= order.Quantity;
+      }
+    }
+    return RoundUtil.RoundForDB(qty)!;
+  }
+
+  /**
+   * Decide whether the gap between our quantity and the broker's is a stock split.
+   * Requires a whole-number ratio (forward or reverse) and a broker cost basis that still matches
+   * the basis of the shares we hold. Returns null when the change is not a split.
+   */
+  private static detectSplit(orders: Order[], currentQty: number, targetQty: number, brokerAvgCost: number | null): SplitMatch | null {
+    if (currentQty === 0 || targetQty === 0 || brokerAvgCost == null || brokerAvgCost <= 0) {
+      return null;
+    }
+
+    const current = Math.abs(currentQty);
+    const target = Math.abs(targetQty);
+    const ratio = target / current;
+    const n = Math.round(ratio >= 1 ? ratio : 1 / ratio);
+    if (n < 2 || n > this.MAX_SPLIT_RATIO) {
+      return null;
+    }
+
+    const forward = ratio >= 1;
+    const factor = forward ? n : 1 / n;
+    const expected = current * factor;
+    const diff = Math.abs(expected - target);
+    const closeEnough = diff <= this.SPLIT_QUANTITY_TOLERANCE_SHARES && diff <= target * this.SPLIT_QUANTITY_TOLERANCE_PCT;
+    // A reverse split pays cash for the leftover fraction, so the broker holds the whole shares only.
+    const wholeSharesOnly = !forward && RoundUtil.EqualWithinPrecision(target, Math.floor(expected + 0.0001));
+    if (!closeEnough && !wholeSharesOnly) {
+      return null;
+    }
+
+    let enteredQty = 0;
+    let entryCost = 0;
+    for (const order of orders) {
+      if (order.Action.IsBuy() || order.Action.IsSellShort()) {
+        enteredQty += order.Quantity;
+        entryCost += order.Quantity * order.ExecutedPrice;
+      }
+    }
+    if (enteredQty <= 0 || entryCost <= 0) {
+      return null;
+    }
+    const ourBasis = current * (entryCost / enteredQty);
+    const brokerBasis = target * brokerAvgCost;
+    if (Math.abs(brokerBasis - ourBasis) > ourBasis * this.SPLIT_BASIS_TOLERANCE_PCT) {
+      return null;
+    }
+
+    return { factor, label: forward ? `${n}:1` : `1:${n}` };
+  }
+
+  /**
+   * Restate an order in post-split shares. The dollar amount of the order does not change.
+   */
+  private static applySplitToOrder(order: Order, split: SplitMatch): void {
+    order.Quantity = RoundUtil.RoundForDB(order.Quantity * split.factor)!;
+    order.ExecutedPrice = RoundUtil.RoundForDB(order.ExecutedPrice / split.factor)!;
+    const restatedAmount = order.Quantity * order.ExecutedPrice;
+    if (Math.abs(order.OrderAmount - restatedAmount) > this.ORDER_AMOUNT_TOLERANCE) {
+      order.OrderAmount = RoundUtil.RoundForDB(restatedAmount)!;
+    }
+
+    const note = `Restated for ${split.label} split detected ${new Date().toISOString()}`;
+    order.ManuallyAdjusted = true;
+    order.AdjustedComment = order.AdjustedComment ? `${order.AdjustedComment}. ${note}` : note;
+  }
+
+  /**
+   * Price for a repair order: the latest quote, else the most recent broker order in the trade,
+   * else the most recent order of any kind.
+   */
+  private static selectRepairPrice(orders: Order[], quote: Quote | null): number {
+    if (quote && quote.Price > 0) {
+      return quote.Price;
+    }
+    for (let i = orders.length - 1; i >= 0; i--) {
+      if (!orders[i].ManuallyAdjusted && orders[i].ExecutedPrice > 0) {
+        return orders[i].ExecutedPrice;
+      }
+    }
+    return orders[orders.length - 1].ExecutedPrice;
+  }
+
+  /**
+   * Create the order that moves the trade from its current quantity to the target quantity.
+   * Quantities are signed (negative for short positions).
    */
   private static createDeltaOrder(
     orders: Order[],
     currentQty: number,
-    currentTotalCost: number,
     targetQty: number,
-    targetPrice: number | null
+    price: number,
+    now: Date
   ): Order {
+    const lastOrder = orders[orders.length - 1];
+    const deltaQty = targetQty - currentQty;
 
-    // Determine trade direction from the first order in the sequence (start of trade)
-    const lastOrder= orders[orders.length - 1];
-    const isSequenceLong = lastOrder.Action.IsLongTrade();
-    const { action, adjustmentQty } = this.determineActionAndQuantity(currentQty, targetQty, targetQty - currentQty, isSequenceLong);
-
-    let deltaOrderPrice = lastOrder.ExecutedPrice; 
-    if(targetPrice !=null) {
-        // Calculate the price needed to arrive at the target per-share price
-        deltaOrderPrice = (targetPrice * targetQty - currentTotalCost) / adjustmentQty;
-        deltaOrderPrice = Math.abs(deltaOrderPrice); 
-        deltaOrderPrice = RoundUtil.RoundForDB(deltaOrderPrice)!;
+    let action: OrderAction;
+    if (lastOrder.Action.IsLongTrade()) {
+      action = deltaQty > 0 ? new OrderActionBuy() : new OrderActionSell();
+    } else {
+      action = deltaQty < 0 ? new OrderActionSellShort() : new OrderActionBuyToCover();
     }
+    const adjustmentQty = RoundUtil.RoundForDB(Math.abs(deltaQty))!;
+    const orderPrice = RoundUtil.RoundForDB(price)!;
 
-    // Place the repair order after the last order so it sorts last. With the same ExecutedTime, its
-    // null BrokerOrderID sorts first, which can put a reducing order ahead of the orders it reduces.
-    // ExecutedTime is stored with second precision, so offset by a full second.
-    const executedTime = new Date(lastOrder.ExecutedTime.getTime() + this.REPAIR_ORDER_OFFSET_MS);
-    const fees = 0;
-    const orderAmount = adjustmentQty * deltaOrderPrice;
+    // The repair order must sort after every existing order. A null BrokerOrderID sorts first on an
+    // equal ExecutedTime, which would put a reducing order ahead of the orders it reduces, and
+    // ExecutedTime is stored with second precision, so stay at least a full second past the last order.
+    const earliest = lastOrder.ExecutedTime.getTime() + this.REPAIR_ORDER_OFFSET_MS;
+    const executedTime = new Date(Math.max(now.getTime(), earliest));
 
-    let deltaOrder : Order = new Order(
+    const deltaOrder = new Order(
       null,
       null,
       lastOrder.Symbol,
       executedTime,
       action,
       adjustmentQty,
-      deltaOrderPrice,
-      orderAmount,
-      fees
+      orderPrice,
+      RoundUtil.RoundForDB(adjustmentQty * orderPrice)!,
+      0
     );
     deltaOrder.ManuallyAdjusted = true;
-    deltaOrder.AdjustedComment = `Incremental repair order to reach target trade quantity ${targetQty} as of ${executedTime.toISOString()}`;
+    deltaOrder.AdjustedComment = `${this.REPAIR_ORDER_COMMENT_PREFIX} to reach target trade quantity ${targetQty} as of ${executedTime.toISOString()}`;
     return deltaOrder;
-  }
-
-  /**
-   * Determine the action and quantity for the delta order.
-   */
-  private static determineActionAndQuantity(
-    currentQty: number,
-    targetQty: number,
-    deltaQty: number,
-    isSequenceLong: boolean
-  ): { action: OrderAction; adjustmentQty: number } {
-    let action: OrderAction;
-    let adjustmentQty: number;
-    
-    // Sequence is homogeneous (all long or all short). Choose action based on sequence direction.
-    if (isSequenceLong) {
-      // For a long sequence: positive delta -> BUY, negative delta -> SELL
-      action = deltaQty > 0 ? new OrderActionBuy() : new OrderActionSell();
-    } else {
-      // For a short sequence: negative delta -> SELL_SHORT, positive delta -> BUY_TO_COVER
-      action = deltaQty < 0 ? new OrderActionSellShort() : new OrderActionBuyToCover();
-    }
-
-    adjustmentQty = Math.abs(deltaQty);
-    // normalize to 4 decimal places
-    adjustmentQty = RoundUtil.RoundForDB(adjustmentQty)!;
-    return { action, adjustmentQty };
   }
 
   // Create a missing order to match an open position on the broker.
@@ -147,7 +253,7 @@ export class RepairOneOpenTrade {
       0 // Assume no fees for this synthetic order
     );
     order.ManuallyAdjusted = true;
-    order.AdjustedComment = `Synthetic order created to match open position for symbol ${position.Symbol} as of ${new Date().toISOString()}`;
+    order.AdjustedComment = `${this.MISSING_ORDER_COMMENT_PREFIX} to match open position for symbol ${position.Symbol} as of ${new Date().toISOString()}`;
     await DataAccess.OrderInsert(account, order);
 
     console.log(`Created missing order to match open position: AccountID ${account.AccountID}, Symbol: ${order.Symbol}, Action: ${order.Action.GetActionType()}, Qty: ${order.Quantity}, Price: ${order.ExecutedPrice.toFixed(4)}, Date: ${order.ExecutedTime.toISOString()}.`);

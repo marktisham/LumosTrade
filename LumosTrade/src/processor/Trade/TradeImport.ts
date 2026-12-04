@@ -232,6 +232,7 @@ export class TradeImport {
     let firstValidIndex: number | null = null;
     for(let i=0; i<orders.length; i++) {
       tradeQuantity += this.addOrderQuantity(orders[i]);
+      tradeQuantity = RoundUtil.RoundNearZero(tradeQuantity);
       if(this.testForValidQuantity(orders[0].Action.IsLongTrade(), tradeQuantity) == false) {
         // Invalid order, reset
         firstValidIndex = null;

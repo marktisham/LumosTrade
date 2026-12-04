@@ -2,7 +2,6 @@ import { DataAccess } from '../../database/DataAccess';
 import { Account } from '../../interfaces/Account';
 import { TradeHistory } from '../../interfaces/TradeHistory';
 import { RollupPeriod, RollupPeriodCache, RollupUtils } from '../../utils/RollupUtils';
-import { DateUtils } from '../../utils/DateUtils';
 import { Trade } from '../../interfaces/Trade';
 import { SimulationContext } from '../Simulator/SimulationContext';
 
@@ -21,11 +20,11 @@ export class TradeRollup {
     // Build cache of current and previous rollup periods for all rollup types
     const periodCache = RollupUtils.BuildPeriodCache(simContext);
 
-    // Get trades that are open or recently closed
+    // Get trades that are open, recently closed, or closed with history that no longer matches the trade
     const dailyPeriod = periodCache.get(RollupPeriod.Daily)!;
     const closedOnOrAfter = dailyPeriod.current[1]; // End of daily period (most recent business day)
     const trades = await DataAccess.GetTradesForRollup(account, closedOnOrAfter);
-    console.log(`Found ${trades.length} trades that were open or closed after ${closedOnOrAfter} to process for account ${account.Name} (${accountId}).`);
+    console.log(`Found ${trades.length} trades that were open, closed after ${closedOnOrAfter}, or closed with stale history to process for account ${account.Name} (${accountId}).`);
 
     // Process each trade
     for (const trade of trades) {
@@ -55,9 +54,7 @@ export class TradeRollup {
     const accountId = account.AccountID!;
     const tradeId = trade.TradeID!;
     const currentPeriodEnd = periodCache.current[1];
-    const previousPeriodEnd = periodCache.previous[1];
 
-    // Step 3.a.a: Load TradeHistory records for current and previous periods
     const currentHistory = await DataAccess.GetTradeHistoryForPeriod(
       accountId,
       tradeId,
@@ -65,60 +62,75 @@ export class TradeRollup {
       currentPeriodEnd
     );
 
-    const previousHistory = await DataAccess.GetTradeHistoryForPeriod(
+    // The period gain is measured from the most recent earlier record, which is not necessarily
+    // the immediately preceding period: a period has no record when the rollup did not run in it.
+    const previousHistory = await DataAccess.GetTradeHistoryBeforePeriod(
       accountId,
       tradeId,
       rollupPeriod,
-      previousPeriodEnd
+      currentPeriodEnd
     );
 
-    // Calculate new values for current period
+    const history = this.BuildHistory(
+      trade,
+      rollupPeriod,
+      new Date(currentPeriodEnd),
+      currentHistory?.TradeHistoryID ?? null,
+      previousHistory
+    );
+
+    await DataAccess.UpsertTradeHistory(history);
+  }
+
+  /**
+   * Build the TradeHistory record for a trade as it stands at the end of a rollup period.
+   *
+   * @param trade - the trade, with CurrentCost and CurrentValue populated
+   * @param previousHistory - the most recent earlier record for the same trade and rollup period, if any
+   */
+  public static BuildHistory(
+    trade: Trade,
+    rollupPeriod: RollupPeriod,
+    periodEnd: Date,
+    tradeHistoryId: number | null,
+    previousHistory: TradeHistory | null
+  ): TradeHistory {
+    if (trade.TradeID == null) {
+      throw new Error('Trade.TradeID is required to build trade history');
+    }
+
     const totalGain = trade.TotalGain ?? 0;
-    const currentCost = trade.CurrentCost ?? 0
-    const currentValue = trade.CurrentValue ?? 0
+    const currentCost = trade.CurrentCost ?? 0;
+    const currentValue = trade.CurrentValue ?? 0;
 
     // Always recalc latest pct if we can to avoid bugs from cumulative drift.
-    const totalGainPct =  currentCost > 0 ?  totalGain / currentCost : trade.TotalGainPct ?? 0;     
-    const previousTotalGain = previousHistory?.TotalGain ?? 0;
-    const periodGain = totalGain - previousTotalGain;
-    
-    let periodGainPct: number | null = null;
-    if(previousHistory!=null && previousHistory.CurrentValue != null && previousHistory.CurrentValue !== 0) {
-      periodGainPct = (periodGain / previousHistory.CurrentValue);    
-    } else {
-      periodGainPct = 0;
+    const totalGainPct = currentCost > 0 ? totalGain / currentCost : trade.TotalGainPct ?? 0;
+    const periodGain = totalGain - (previousHistory?.TotalGain ?? 0);
+
+    let periodGainPct = 0;
+    if (previousHistory != null && previousHistory.CurrentValue != null && previousHistory.CurrentValue !== 0) {
+      periodGainPct = periodGain / previousHistory.CurrentValue;
     }
 
     const isClosed = trade.Closed ?? false;
-    const currentPriceAtPeriodEnd = trade.CurrentPrice ?? null;
-    const openQuantityAtPeriodEnd = isClosed ? null : (trade.OpenQuantity ?? null);
-    const breakevenPriceAtPeriodEnd = isClosed ? null : (trade.BreakEvenPrice ?? null);
-    const realizedGainAtPeriodEnd = trade.RealizedGain ?? null;
-    const unrealizedGainAtPeriodEnd = trade.UnrealizedGain ?? null;
 
-    // Create or update TradeHistory object
-    const history = new TradeHistory(
-      currentHistory?.TradeHistoryID ?? null,
-      accountId,
-      tradeId,
+    return new TradeHistory(
+      tradeHistoryId,
+      trade.AccountID,
+      trade.TradeID,
       rollupPeriod,
-      new Date(currentPeriodEnd),
+      periodEnd,
       periodGain,
       periodGainPct,
       totalGain,
       totalGainPct,
       currentValue,
       currentCost,
-      currentPriceAtPeriodEnd,
-      openQuantityAtPeriodEnd,
-      breakevenPriceAtPeriodEnd,
-      realizedGainAtPeriodEnd,
-      unrealizedGainAtPeriodEnd
+      trade.CurrentPrice ?? null,
+      isClosed ? null : (trade.OpenQuantity ?? null),
+      isClosed ? null : (trade.BreakEvenPrice ?? null),
+      trade.RealizedGain ?? null,
+      trade.UnrealizedGain ?? null
     );
-
-    // Upsert to database
-    await DataAccess.UpsertTradeHistory(history);
-
-    return;
   }
 }
