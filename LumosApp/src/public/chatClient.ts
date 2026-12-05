@@ -5,6 +5,11 @@ declare const marked: {
   parse: (markdown: string) => string;
 };
 
+// Declare DOMPurify library (loaded via CDN) used to sanitize rendered model output
+declare const DOMPurify: {
+  sanitize: (html: string) => string;
+};
+
 // Types
 interface ChatMessage {
   role: 'user' | 'assistant';
@@ -33,6 +38,8 @@ let currentSessionId: string | null = null;
 let sessions: ChatSession[] = [];
 let currentSessionInitialized: boolean = false;
 let currentAbortController: AbortController | null = null;
+// The placeholder of the reply that is streaming, so it can be shown again when its session is reopened
+let chatStreamingView: { sessionId: string; div: HTMLElement } | null = null;
 const sessionErrors = new Map<string, string>();
 
 // DOM Elements
@@ -87,7 +94,13 @@ document.addEventListener('DOMContentLoaded', () => {
   // Load sessions and clean up sessions from prior days
   loadSessions();
   deleteSessionsFromPriorDays();
-  createNewSession();
+  // Reuse the most recent session if it is still empty instead of piling up empty "New Chat" sessions
+  const mostRecent = sessions[0];
+  if (mostRecent && getSessionMessages(mostRecent.id).length === 0) {
+    loadSession(mostRecent.id);
+  } else {
+    createNewSession();
+  }
 
   // Event listeners
   sendBtn.addEventListener('click', (e) => {
@@ -169,6 +182,10 @@ function loadSession(sessionId: string): void {
   // Load and render messages
   const messages = getSessionMessages(sessionId);
   renderMessages(messages);
+  if (chatStreamingView && chatStreamingView.sessionId === sessionId) {
+    chatMessages.appendChild(chatStreamingView.div);
+    chatMessages.scrollTop = chatMessages.scrollHeight;
+  }
   
   // Load session error from memory if it exists
   const sessionError = sessionErrors.get(sessionId);
@@ -218,6 +235,11 @@ function deleteAllSessionsImmediate(): void {
 }
 
 function performDeleteAllSessions(): void {
+  // Stop any reply that is still streaming so it is not written into a deleted session
+  if (currentAbortController) {
+    currentAbortController.abort();
+  }
+
   // Remove all session data from localStorage
   sessions.forEach(session => {
     localStorage.removeItem(STORAGE_KEYS.SESSION_PREFIX + session.id);
@@ -237,14 +259,11 @@ function performDeleteAllSessions(): void {
 function deleteSessionsFromPriorDays(): void {
   if (sessions.length === 0) return;
   
-  // Get start of today (midnight) in US Eastern Time
-  const now = new Date();
-  const todayET = new Date(now.toLocaleString('en-US', { timeZone: 'America/New_York' }));
-  const todayStartET = new Date(todayET.getFullYear(), todayET.getMonth(), todayET.getDate());
-  const todayStartUTC = new Date(todayStartET.toLocaleString('en-US', { timeZone: 'UTC' }));
+  // Start of today (midnight) in US Eastern Time, as UTC milliseconds
+  const todayStartMs = getChatEasternMidnightUtcMs();
   
   // Filter sessions to only keep those created today or later
-  const sessionsToDelete = sessions.filter(session => session.createdAt < todayStartUTC.getTime());
+  const sessionsToDelete = sessions.filter(session => session.createdAt < todayStartMs);
   
   if (sessionsToDelete.length === 0) return;
   
@@ -256,9 +275,25 @@ function deleteSessionsFromPriorDays(): void {
   });
   
   // Keep only today's sessions
-  sessions = sessions.filter(session => session.createdAt >= todayStartUTC.getTime());
+  sessions = sessions.filter(session => session.createdAt >= todayStartMs);
   saveSessions();
   renderSessionList();
+}
+
+// UTC milliseconds of today's midnight in America/New_York (handles EST/EDT).
+function getChatEasternMidnightUtcMs(): number {
+  const dateFmt = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit' });
+  const timeFmt = new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+  const todayET = dateFmt.format(new Date()); // YYYY-MM-DD
+  // ET midnight is 04:00Z (EDT) or 05:00Z (EST); pick the candidate that is 00:00 on today's ET date
+  for (const utcHour of ['04', '05']) {
+    const candidate = Date.parse(`${todayET}T${utcHour}:00:00Z`);
+    const d = new Date(candidate);
+    if (dateFmt.format(d) === todayET && timeFmt.format(d) === '00:00') {
+      return candidate;
+    }
+  }
+  return Date.parse(`${todayET}T05:00:00Z`);
 }
 
 function getSessionMessages(sessionId: string): ChatMessage[] {
@@ -287,9 +322,15 @@ function updateSessionTitle(sessionId: string, firstMessage: string): void {
 // Message Handling
 async function sendMessage(): Promise<void> {
   const message = messageInput.value.trim();
-  if (!message || !currentSessionId) {
+  if (!message || !currentSessionId || currentAbortController) {
     return;
   }
+
+  // The reply always belongs to the session it was sent from, even if the user switches sessions meanwhile
+  const sendingSessionId: string = currentSessionId;
+  const isSendingSessionInitialized = currentSessionInitialized;
+  const isViewingSendingSession = () => currentSessionId === sendingSessionId;
+  const sendingSessionExists = () => sessions.some(s => s.id === sendingSessionId);
 
   messageInput.disabled = true;
   sendBtn.style.display = 'none';
@@ -297,9 +338,10 @@ async function sendMessage(): Promise<void> {
   hideError();
 
   // Create abort controller for this request
-  currentAbortController = new AbortController();
+  const abortController = new AbortController();
+  currentAbortController = abortController;
 
-  const messages = getSessionMessages(currentSessionId);
+  const messages = getSessionMessages(sendingSessionId);
 
   const userMessage: ChatMessage = {
     role: 'user',
@@ -307,48 +349,85 @@ async function sendMessage(): Promise<void> {
     timestamp: Date.now()
   };
   messages.push(userMessage);
-  saveSessionMessages(currentSessionId, messages);
+  saveSessionMessages(sendingSessionId, messages);
 
   if (messages.length === 1) {
-    updateSessionTitle(currentSessionId, message);
+    updateSessionTitle(sendingSessionId, message);
     renderSessionList();
   }
 
   messageInput.value = '';
   appendMessageToChat(userMessage, messages.length - 1);
 
-  const assistantMessageDiv = createStreamingMessageDiv(currentAbortController);
+  const assistantMessageDiv = createStreamingMessageDiv(abortController);
+  chatStreamingView = { sessionId: sendingSessionId, div: assistantMessageDiv };
   chatMessages.appendChild(assistantMessageDiv);
   chatMessages.scrollTop = chatMessages.scrollHeight;
 
-  let fullResponse = '';
+  // Holds the text streamed so far, so a Stop can keep the partial answer
+  const partial = { text: '' };
+
+  const markSessionInitialized = () => {
+    localStorage.setItem(STORAGE_KEYS.SESSION_INITIALIZED_PREFIX + sendingSessionId, 'true');
+    if (isViewingSendingSession()) {
+      currentSessionInitialized = true;
+    }
+  };
+
+  // Saves the assistant reply into the sending session and shows it if that session is on screen
+  const saveAssistantReply = (content: string, div: HTMLElement) => {
+    chatStreamingView = null;
+    if (!sendingSessionExists()) {
+      // Session was deleted while the reply streamed
+      if (div.isConnected) div.remove();
+      return;
+    }
+    const assistantMessage: ChatMessage = {
+      role: 'assistant',
+      content,
+      timestamp: Date.now()
+    };
+    messages.push(assistantMessage);
+    saveSessionMessages(sendingSessionId, messages);
+
+    const session = sessions.find(s => s.id === sendingSessionId);
+    if (session) {
+      session.lastMessageAt = Date.now();
+      saveSessions();
+      renderSessionList();
+    }
+
+    if (isViewingSendingSession()) {
+      if (div.isConnected) {
+        finalizeStreamingMessage(div, assistantMessage, messages.length - 1);
+      } else {
+        // The user switched away and back; redraw from storage
+        renderMessages(messages);
+      }
+    }
+  };
+
+  const isAbortError = (err: unknown) => err instanceof Error && err.name === 'AbortError';
+
+  // On Stop, keep whatever was streamed so far
+  const handleAbort = (div: HTMLElement) => {
+    console.log('Chat request was cancelled by user');
+    if (partial.text) {
+      saveAssistantReply(partial.text, div);
+    } else if (div.isConnected) {
+      div.remove();
+    }
+  };
 
   try {
-    fullResponse = await runChatRequest(message, currentSessionId, !currentSessionInitialized, assistantMessageDiv);
+    const fullResponse = await runChatRequest(message, sendingSessionId, !isSendingSessionInitialized, assistantMessageDiv, abortController, partial);
 
-    if (!currentSessionInitialized) {
-      const initKey = STORAGE_KEYS.SESSION_INITIALIZED_PREFIX + currentSessionId;
-      localStorage.setItem(initKey, 'true');
-      currentSessionInitialized = true;
+    if (!isSendingSessionInitialized) {
+      markSessionInitialized();
     }
 
     if (fullResponse) {
-      const assistantMessage: ChatMessage = {
-        role: 'assistant',
-        content: fullResponse,
-        timestamp: Date.now()
-      };
-      messages.push(assistantMessage);
-      saveSessionMessages(currentSessionId, messages);
-
-      const session = sessions.find(s => s.id === currentSessionId);
-      if (session) {
-        session.lastMessageAt = Date.now();
-        saveSessions();
-        renderSessionList();
-      }
-
-      finalizeStreamingMessage(assistantMessageDiv, assistantMessage, messages.length - 1);
+      saveAssistantReply(fullResponse, assistantMessageDiv);
     } else {
       throw new Error('No response received from agent');
     }
@@ -357,94 +436,67 @@ async function sendMessage(): Promise<void> {
     console.error('Error sending message:', error);
     
     // If aborted, save partial content and don't show error
-    if (error instanceof Error && error.name === 'AbortError') {
-      console.log('Chat request was cancelled by user');
-      
-      if (fullResponse) {
-        const assistantMessage: ChatMessage = {
-          role: 'assistant',
-          content: fullResponse,
-          timestamp: Date.now()
-        };
-        messages.push(assistantMessage);
-        saveSessionMessages(currentSessionId!, messages);
-
-        const session = sessions.find(s => s.id === currentSessionId);
-        if (session) {
-          session.lastMessageAt = Date.now();
-          saveSessions();
-          renderSessionList();
-        }
-
-        finalizeStreamingMessage(assistantMessageDiv, assistantMessage, messages.length - 1);
-      } else if (assistantMessageDiv.isConnected) {
-        assistantMessageDiv.remove();
-      }
+    if (isAbortError(error)) {
+      handleAbort(assistantMessageDiv);
     } else {
       let errorMsg = error instanceof Error ? error.message : 'Failed to send message';
-      const shouldRetry = isSessionNotFoundError(errorMsg);
-      let activeMessages = messages;
+      const shouldRetry = isSessionNotFoundError(errorMsg) && sendingSessionExists() && !abortController.signal.aborted;
 
-      if (shouldRetry && currentAbortController) {
-        // Don't create a new session - just retry with the current one
-        chatMessages.innerHTML = '';
-        appendMessageToChat(userMessage, messages.length - 1);
-        const retryAssistantDiv = createStreamingMessageDiv(currentAbortController);
-        chatMessages.appendChild(retryAssistantDiv);
-        chatMessages.scrollTop = chatMessages.scrollHeight;
+      if (shouldRetry) {
+        // Don't create a new session - just retry with the current one.
+        // Redraw the whole conversation (including the prompt) before the retry placeholder.
+        const retryAssistantDiv = createStreamingMessageDiv(abortController);
+        chatStreamingView = { sessionId: sendingSessionId, div: retryAssistantDiv };
+        if (isViewingSendingSession()) {
+          renderMessages(messages);
+          chatMessages.appendChild(retryAssistantDiv);
+          chatMessages.scrollTop = chatMessages.scrollHeight;
+        }
+        partial.text = '';
 
         try {
           // Retry with isNewSession: true to reinitialize the session
-          fullResponse = await runChatRequest(message, currentSessionId, true, retryAssistantDiv);
+          const retryResponse = await runChatRequest(message, sendingSessionId, true, retryAssistantDiv, abortController, partial);
 
-          const initKey = STORAGE_KEYS.SESSION_INITIALIZED_PREFIX + currentSessionId;
-          localStorage.setItem(initKey, 'true');
-          currentSessionInitialized = true;
+          markSessionInitialized();
 
-          if (fullResponse) {
-            const assistantMessage: ChatMessage = {
-              role: 'assistant',
-              content: fullResponse,
-              timestamp: Date.now()
-            };
-            messages.push(assistantMessage);
-            saveSessionMessages(currentSessionId, messages);
-
-            const session = sessions.find(s => s.id === currentSessionId);
-            if (session) {
-              session.lastMessageAt = Date.now();
-              saveSessions();
-              renderSessionList();
-            }
-
-            finalizeStreamingMessage(retryAssistantDiv, assistantMessage, messages.length - 1);
+          if (retryResponse) {
+            saveAssistantReply(retryResponse, retryAssistantDiv);
             return;
           }
 
           throw new Error('No response received from agent');
         } catch (retryError) {
           console.error('Retry failed:', retryError);
+          if (isAbortError(retryError)) {
+            handleAbort(retryAssistantDiv);
+            return;
+          }
           errorMsg = retryError instanceof Error ? retryError.message : errorMsg;
-          activeMessages = messages;
         }
       }
 
-      renderMessages(activeMessages);
-      showError(errorMsg);
-      if (currentSessionId) {
-        sessionErrors.set(currentSessionId, errorMsg);
+      if (sendingSessionExists()) {
+        sessionErrors.set(sendingSessionId, errorMsg);
+
+        // Drop the unanswered prompt; it is put back in the input box for another try
+        messages.pop();
+        saveSessionMessages(sendingSessionId, messages);
       }
 
-      activeMessages.pop();
-      if (currentSessionId) {
-        saveSessionMessages(currentSessionId, activeMessages);
+      if (isViewingSendingSession()) {
+        renderMessages(messages);
+        showError(errorMsg);
+        messageInput.value = message;
+      } else if (assistantMessageDiv.isConnected) {
+        assistantMessageDiv.remove();
       }
-      renderMessages(activeMessages);
-
-      messageInput.value = message;
     }
   } finally {
-    currentAbortController = null;
+    if (currentAbortController === abortController) {
+      currentAbortController = null;
+      chatStreamingView = null;
+    }
     stopBtn.style.display = 'none';
     messageInput.disabled = false;
     sendBtn.style.display = 'inline-block';
@@ -453,7 +505,16 @@ async function sendMessage(): Promise<void> {
   }
 }
 
-async function runChatRequest(message: string, sessionId: string, isNewSession: boolean, assistantMessageDiv: HTMLElement): Promise<string> {
+// Streams the reply into assistantMessageDiv. partial.text always holds the text received so far,
+// so the caller can keep it if the request is aborted.
+async function runChatRequest(
+  message: string,
+  sessionId: string,
+  isNewSession: boolean,
+  assistantMessageDiv: HTMLElement,
+  abortController: AbortController,
+  partial: { text: string }
+): Promise<string> {
   const requestBody = {
     message,
     sessionId,
@@ -466,7 +527,7 @@ async function runChatRequest(message: string, sessionId: string, isNewSession: 
       'Content-Type': 'application/json',
     },
     body: JSON.stringify(requestBody),
-    signal: currentAbortController?.signal
+    signal: abortController.signal
   });
 
   if (!response.ok) {
@@ -518,6 +579,7 @@ async function runChatRequest(message: string, sessionId: string, isNewSession: 
 
           if (data.fullText !== undefined) {
             fullResponse = data.fullText;
+            partial.text = fullResponse;
             updateStreamingMessage(assistantMessageDiv, fullResponse);
           }
         } catch (e) {
@@ -544,6 +606,15 @@ function isSessionNotFoundError(message: string): boolean {
   );
 }
 
+// Markdown -> sanitized HTML for model output. Falls back to escaped text if DOMPurify did not load.
+function renderChatMarkdown(markdown: string): string {
+  const html = marked.parse(markdown);
+  if (typeof DOMPurify !== 'undefined') {
+    return DOMPurify.sanitize(html);
+  }
+  return escapeHtml(markdown).replace(/\n/g, '<br>');
+}
+
 function renderMessages(messages: ChatMessage[]): void {
   chatMessages.innerHTML = '';
   
@@ -565,7 +636,7 @@ function createMessageElement(msg: ChatMessage, idx: number): HTMLElement {
   contentDiv.className = 'chat-message-content';
   
   if (msg.role === 'assistant' && typeof marked !== 'undefined') {
-    contentDiv.innerHTML = marked.parse(msg.content);
+    contentDiv.innerHTML = renderChatMarkdown(msg.content);
   } else {
     contentDiv.textContent = msg.content;
   }
@@ -650,7 +721,7 @@ function finalizeStreamingMessage(div: HTMLElement, msg: ChatMessage, idx: numbe
     
     // Render the final content
     if (msg.role === 'assistant' && typeof marked !== 'undefined') {
-      contentDiv.innerHTML = marked.parse(msg.content);
+      contentDiv.innerHTML = renderChatMarkdown(msg.content);
     } else {
       contentDiv.textContent = msg.content;
     }
@@ -714,7 +785,7 @@ function updateStreamingMessage(div: HTMLElement, text: string): void {
     if (contentDiv) {
       contentDiv.style.display = 'block';
       if (typeof marked !== 'undefined') {
-        contentDiv.innerHTML = marked.parse(text);
+        contentDiv.innerHTML = renderChatMarkdown(text);
       } else {
         contentDiv.textContent = text;
       }
@@ -843,11 +914,7 @@ function formatTime(timestamp: number): string {
   });
 }
 
-function escapeHtml(text: string): string {
-  const div = document.createElement('div');
-  div.textContent = text;
-  return div.innerHTML;
-}
+// escapeHtml comes from common/htmlUtils.js (loaded by master.ejs)
 
 // Sidebar Collapse/Expand Functions
 function initializeSidebarState(): void {

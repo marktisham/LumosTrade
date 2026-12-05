@@ -87,6 +87,7 @@ export function authMiddleware(publicPaths: string[] = ['/login', '/logout']) {
       req.path.startsWith('/public/') ||
       req.path.startsWith('/bootstrap/') ||
       req.path === '/styles.css' ||
+      req.path === '/common/htmlUtils.js' ||
       req.path === '/brokersClient.js'
     ) {
       return next();

@@ -123,9 +123,9 @@ const formatPercent = (value: number): string => {
 
 const formatDate = (dateStr: string): string => {
   if (!dateStr) return '';
-  // Parse date as Eastern time by appending 'T12:00:00' to ensure correct date display
-  // Database stores dates in Eastern time, so we interpret the date string as Eastern noon
-  const date = new Date(dateStr + 'T12:00:00');
+  // Date-only string: take noon UTC so formatting it in New York time always lands on the same calendar day,
+  // whatever the browser's time zone is
+  const date = new Date(dateStr + 'T12:00:00Z');
   return dateFormatter.format(date);
 };
 
@@ -550,7 +550,14 @@ document.addEventListener('DOMContentLoaded', () => {
       });
       if (!resp.ok) {
         const text = await resp.text();
-        throw new Error(text || 'Failed to add symbol');
+        let message = text;
+        try {
+          const body = JSON.parse(text);
+          if (body && typeof body.error === 'string' && body.error) message = body.error;
+        } catch {
+          // Not JSON; show the text as is
+        }
+        throw new Error(message || 'Failed to add symbol');
       }
       closeModal();
       renderTable();

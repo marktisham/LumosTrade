@@ -1,5 +1,6 @@
 import { DateFilter } from '../utils/DateFilter';
 import { AccountHistoryFilter } from '../database/AccountHistoryFilter';
+import { DateUtils } from 'lumostrade';
 
 const ymd = (d: Date) => d.toISOString().slice(0, 10);
 const utcDate = (s: string) => new Date(s + 'T00:00:00Z');
@@ -45,6 +46,24 @@ describe('DateFilter ranges', () => {
     jest.useFakeTimers().setSystemTime(new Date('2026-08-31T16:00:00Z'));
     const range = DateFilter.getDateRangeFromString('LAST_6_MONTHS')!;
     expect(range.start.toISOString()).toBe('2026-02-28T05:00:00.000Z');
+  });
+
+  it.each([
+    ['LAST_15_DAYS', '2026-11-20'],
+    ['LAST_30_DAYS', '2026-11-05'],
+    ['LAST_60_DAYS', '2026-10-06'],
+    ['LAST_90_DAYS', '2026-09-06'],
+    ['LAST_365_DAYS', '2025-12-05'],
+  ])('should make %s cover exactly that many calendar days including today', (key, firstDay) => {
+    // Friday Dec 4 evening in New York, already Saturday in UTC
+    jest.useFakeTimers().setSystemTime(new Date('2026-12-05T03:00:00Z'));
+    const range = DateFilter.getDateRangeFromString(key)!;
+    expect(range.start.toISOString()).toBe(DateUtils.GetEasternStartOfDayUTC(firstDay).toISOString());
+    expect(range.end.toISOString()).toBe('2026-12-05T05:00:00.000Z');
+    const days = Math.round((range.end.getTime() - range.start.getTime()) / 86400000);
+    expect(days).toBe(Number(key.split('_')[1]));
+    // Same first day as the account history charts use for this key
+    expect(AccountHistoryFilter.getDateWindowForKey(key).startDate).toBe(firstDay);
   });
 });
 

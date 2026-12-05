@@ -12,6 +12,41 @@ type MilestoneRow = {
 type Account = {
   AccountID: number;
   Name: string;
+  Closed?: boolean;
+};
+
+// Error from the server that carries its HTTP status, so callers can tell 4xx rejections apart
+class MilestoneRequestError extends Error {
+  status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.status = status;
+  }
+}
+
+const readErrorMessage = async (response: Response, fallback: string): Promise<string> => {
+  try {
+    const body = await response.json();
+    return (body && body.error) || fallback;
+  } catch {
+    return fallback;
+  }
+};
+
+// Dates are YYYY-MM-DD strings, so string comparison orders them correctly
+const DAY_END_BEFORE_START_MESSAGE = 'Day End must be on or after Day Start';
+const isDayEndBeforeStart = (dayStart: string, dayEnd: string | null): boolean => !!dayEnd && dayEnd < dayStart;
+
+// <option> list for the account select. Closed accounts are only offered when they are the current value.
+const buildAccountOptions = (selectedId: string): string => {
+  const accounts: Account[] = (window as any).lumos?.accounts || [];
+  const options = accounts
+    .filter(a => !a.Closed || String(a.AccountID) === selectedId)
+    .map(a => `<option value="${escapeHtml(a.AccountID)}" ${String(a.AccountID) === selectedId ? 'selected' : ''}>${escapeHtml(a.Name)}</option>`);
+  if (selectedId && !accounts.some(a => String(a.AccountID) === selectedId)) {
+    options.push(`<option value="${escapeHtml(selectedId)}" selected>Unknown Account (${escapeHtml(selectedId)})</option>`);
+  }
+  return options.join('');
 };
 
 type SortDirection = 'asc' | 'desc';
@@ -80,6 +115,11 @@ const saveEditMilestone = async (row: HTMLElement, id: number, isExplicit: boole
     row.removeAttribute('data-saving');
     return;
   }
+  if (isDayEndBeforeStart(dayStart, dayEnd)) {
+    showErrorModal(DAY_END_BEFORE_START_MESSAGE);
+    row.removeAttribute('data-saving');
+    return;
+  }
 
   try {
     const response = await fetch(`${REQUEST_ENDPOINT}/${id}`, {
@@ -91,8 +131,7 @@ const saveEditMilestone = async (row: HTMLElement, id: number, isExplicit: boole
     });
 
     if (!response.ok) {
-      const error = await response.json();
-      throw new Error(error.error || 'Failed to update milestone');
+      throw new MilestoneRequestError(await readErrorMessage(response, 'Failed to update milestone'), response.status);
     }
 
     // Update UI
@@ -108,7 +147,7 @@ const saveEditMilestone = async (row: HTMLElement, id: number, isExplicit: boole
     
     const accounts = (window as any).lumos?.accounts || [];
     const account = accounts.find((a: Account) => a.AccountID === Number(accountId));
-    accountCell.textContent = account ? account.Name : 'All Accounts';
+    accountCell.textContent = account ? account.Name : (accountId ? 'Unknown Account' : 'All Accounts');
     accountCell.dataset.accountId = accountId || '';
 
     actionsCell.innerHTML = `
@@ -128,12 +167,10 @@ const saveEditMilestone = async (row: HTMLElement, id: number, isExplicit: boole
 
   } catch (error) {
     console.error('Error saving milestone:', error);
-    if (isExplicit) {
-      showErrorModal('Failed to save changes');
-      row.removeAttribute('data-saving');
-    } else {
-      cancelEditMilestone(row);
-    }
+    // Keep the row in edit mode so the user can fix it; only Cancel/Escape reverts.
+    const isRejected = error instanceof MilestoneRequestError && error.status >= 400 && error.status < 500;
+    showErrorModal(isRejected ? (error as Error).message : 'Failed to save changes');
+    row.removeAttribute('data-saving');
   }
 };
 
@@ -165,6 +202,11 @@ const saveNewMilestone = async (isExplicit: boolean = true): Promise<void> => {
     addingRow.removeAttribute('data-saving');
     return;
   }
+  if (isDayEndBeforeStart(dayStart, dayEnd)) {
+    showErrorModal(DAY_END_BEFORE_START_MESSAGE);
+    addingRow.removeAttribute('data-saving');
+    return;
+  }
 
   try {
     const response = await fetch(REQUEST_ENDPOINT, {
@@ -176,8 +218,7 @@ const saveNewMilestone = async (isExplicit: boolean = true): Promise<void> => {
     });
 
     if (!response.ok) {
-      const error = await response.json();
-      throw new Error(error.error || 'Failed to add milestone');
+      throw new MilestoneRequestError(await readErrorMessage(response, 'Failed to add milestone'), response.status);
     }
 
     const newMilestone: MilestoneRow = await response.json();
@@ -190,12 +231,10 @@ const saveNewMilestone = async (isExplicit: boolean = true): Promise<void> => {
 
   } catch (error) {
     console.error('Error adding milestone:', error);
-    if (isExplicit) {
-      showErrorModal('Failed to add milestone');
-      addingRow.removeAttribute('data-saving');
-    } else {
-      cancelAddMilestone();
-    }
+    // Keep the new row so the user can fix it; only Cancel/Escape discards it.
+    const isRejected = error instanceof MilestoneRequestError && error.status >= 400 && error.status < 500;
+    showErrorModal(isRejected ? (error as Error).message : 'Failed to add milestone');
+    addingRow.removeAttribute('data-saving');
   }
 };
 
@@ -230,14 +269,11 @@ const startEditMilestone = (row: HTMLElement) => {
   row.dataset.originalDayEnd = currentDayEnd;
   row.dataset.originalAccountId = currentAccountId;
 
-  const accounts = (window as any).lumos?.accounts || [];
-  const accountOptions = accounts.map((a: Account) => 
-    `<option value="${a.AccountID}" ${String(a.AccountID) === currentAccountId ? 'selected' : ''}>${a.Name}</option>`
-  ).join('');
+  const accountOptions = buildAccountOptions(currentAccountId);
 
-  nameCell.innerHTML = `<input type="text" class="form-control form-control-sm edit-name" value="${currentName}" style="width: 100%;">`;
-  dayStartCell.innerHTML = `<input type="date" class="form-control form-control-sm edit-day-start" value="${currentDayStart}" style="width: 100%;">`;
-  dayEndCell.innerHTML = `<input type="date" class="form-control form-control-sm edit-day-end" value="${currentDayEnd}" style="width: 100%;">`;
+  nameCell.innerHTML = `<input type="text" class="form-control form-control-sm edit-name" value="${escapeHtml(currentName)}" style="width: 100%;">`;
+  dayStartCell.innerHTML = `<input type="date" class="form-control form-control-sm edit-day-start" value="${escapeHtml(currentDayStart)}" style="width: 100%;">`;
+  dayEndCell.innerHTML = `<input type="date" class="form-control form-control-sm edit-day-end" value="${escapeHtml(currentDayEnd)}" style="width: 100%;">`;
   accountCell.innerHTML = `
     <select class="form-select form-select-sm edit-account" style="width: 100%;">
       <option value="" ${currentAccountId === '' ? 'selected' : ''}>All Accounts</option>
@@ -302,7 +338,7 @@ const cancelEditMilestone = (row: HTMLElement) => {
   
   const accounts = (window as any).lumos?.accounts || [];
   const account = accounts.find((a: Account) => String(a.AccountID) === accountId);
-  accountCell.textContent = account ? account.Name : 'All Accounts';
+  accountCell.textContent = account ? account.Name : (accountId ? 'Unknown Account' : 'All Accounts');
   accountCell.dataset.accountId = accountId;
 
   actionsCell.innerHTML = `
@@ -462,10 +498,10 @@ const renderTable = (milestones: MilestoneRow[] | null): void => {
         <tbody>
           ${milestones.map(m => `
             <tr data-milestone-id="${m.ID}">
-              <td class="milestone-name">${m.Name}</td>
-              <td class="milestone-account" data-account-id="${m.AccountID || ''}">${getAccountName(m.AccountID)}</td>
-              <td class="milestone-day-start">${m.DayStart}</td>
-              <td class="milestone-day-end">${m.DayEnd || ''}</td>
+              <td class="milestone-name">${escapeHtml(m.Name)}</td>
+              <td class="milestone-account" data-account-id="${escapeHtml(m.AccountID || '')}">${escapeHtml(getAccountName(m.AccountID))}</td>
+              <td class="milestone-day-start">${escapeHtml(m.DayStart)}</td>
+              <td class="milestone-day-end">${escapeHtml(m.DayEnd || '')}</td>
               <td class="actions" style="white-space: nowrap;">
                 <button class="btn btn-sm btn-danger delete-btn ms-1" title="${editsEnabled ? 'Delete' : 'Unavailable in demo mode'}" ${editsEnabled ? '' : 'disabled aria-disabled="true"'}>
                   <i class="fa-solid fa-trash" aria-hidden="true"></i>
@@ -498,7 +534,10 @@ const startAddNewMilestone = async (): Promise<void> => {
   const editingRow = document.querySelector('tr.editing') as HTMLElement;
   if (editingRow) {
     const id = parseInt(editingRow.getAttribute('data-milestone-id') || '0');
-    await saveEditMilestone(editingRow, id, false);
+    // Explicit, so a missing name or date is explained instead of Add doing nothing
+    await saveEditMilestone(editingRow, id, true);
+    // The save was rejected; leave that row in edit mode instead of opening another
+    if (editingRow.classList.contains('editing')) return;
   }
 
   const table = root.querySelector('table');
@@ -509,8 +548,7 @@ const startAddNewMilestone = async (): Promise<void> => {
   const tbody = table.querySelector('tbody');
   if (!tbody) return;
 
-  const accounts = (window as any).lumos?.accounts || [];
-  const accountOptions = accounts.map((a: Account) => `<option value="${a.AccountID}">${a.Name}</option>`).join('');
+  const accountOptions = buildAccountOptions('');
 
   const addRowHtml = `
     <tr class="adding">
@@ -615,7 +653,9 @@ document.addEventListener('DOMContentLoaded', () => {
 
   document.addEventListener('click', async (e) => {
     const target = e.target as HTMLElement;
-    if (document.querySelector('.modal.show')) return;
+    // Bootstrap's own close handler runs first and removes .show from the modal at once, so also check the
+    // body's modal-open class and whether the click came from inside a modal (its OK button, X or backdrop)
+    if (document.querySelector('.modal.show') || document.body.classList.contains('modal-open') || target.closest('.modal')) return;
 
     const editingRow = document.querySelector('tr.editing') as HTMLElement;
     if (editingRow && !editingRow.contains(target)) {

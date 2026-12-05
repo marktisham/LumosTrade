@@ -106,30 +106,42 @@ class BookmarkBar {
     }
   }
 
-  private async saveBookmarks() {
+  // Persists this.bookmarks. Returns false (after telling the user) if the save failed.
+  private async saveBookmarks(): Promise<boolean> {
+    let ok = false;
     try {
       if (this.isDemoMode) {
-        this.saveToLocalStorage();
+        ok = this.saveToLocalStorage();
       } else {
-        await fetch(`/request/userSettings?page=${this.pageName}`, {
+        const response = await fetch(`/request/userSettings?page=${this.pageName}`, {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json'
           },
           body: JSON.stringify({ bookmarks: this.bookmarks })
         });
+        ok = response.ok;
+        if (!ok) {
+          console.error('Failed to save bookmarks: HTTP', response.status);
+        }
       }
     } catch (error) {
       console.error('Failed to save bookmarks:', error);
     }
+    if (!ok) {
+      alert('Failed to save bookmarks. Your changes were not saved.');
+    }
+    return ok;
   }
 
-  private saveToLocalStorage() {
+  private saveToLocalStorage(): boolean {
     try {
       const storageKey = `lumos-bookmarks-${this.pageName}`;
       localStorage.setItem(storageKey, JSON.stringify({ bookmarks: this.bookmarks }));
+      return true;
     } catch (error) {
       console.error('Failed to save bookmarks to localStorage:', error);
+      return false;
     }
   }
 
@@ -210,8 +222,14 @@ class BookmarkBar {
     const existingModal = document.getElementById(modalId);
     if (existingModal) existingModal.remove();
 
-    // Clone bookmarks for local editing
-    let tempBookmarks = [...this.bookmarks];
+    // Deep-copy bookmarks for local editing so Cancel discards renames/deletes/reorders.
+    // originals maps each copy back to the saved bookmark it came from.
+    let tempBookmarks: Bookmark[] = this.bookmarks.map(b => ({ name: b.name, state: JSON.parse(JSON.stringify(b.state ?? null)) }));
+    const originals = new Map<Bookmark, Bookmark>();
+    tempBookmarks.forEach((t, i) => originals.set(t, this.bookmarks[i]));
+    const hasPendingEdits = () =>
+      tempBookmarks.length !== this.bookmarks.length ||
+      tempBookmarks.some((t, i) => originals.get(t) !== this.bookmarks[i] || t.name !== this.bookmarks[i].name);
 
     const renderList = (container: HTMLElement) => {
         container.innerHTML = '';
@@ -263,13 +281,28 @@ class BookmarkBar {
             saveViewBtn.className = 'btn btn-outline-secondary';
             saveViewBtn.innerHTML = '<i class="fas fa-floppy-disk"></i>';
             saveViewBtn.title = "Save Current View";
-            saveViewBtn.onclick = () => {
+            saveViewBtn.onclick = async () => {
                 if (confirm(`Are you sure you want to replace the state of "${bm.name}" with the current view settings?`)) {
                     const state = this.onGetState();
                     const stateClone = JSON.parse(JSON.stringify(state));
-                    tempBookmarks[index].state = stateClone;
+                    // Persist just this bookmark's new state; other pending edits stay in the dialog.
+                    const original = originals.get(bm);
+                    if (original && this.bookmarks.includes(original)) {
+                        const previousState = original.state;
+                        original.state = JSON.parse(JSON.stringify(stateClone));
+                        saveViewBtn.disabled = true;
+                        const ok = await this.saveBookmarks();
+                        saveViewBtn.disabled = false;
+                        if (!ok) {
+                            original.state = previousState;
+                            return;
+                        }
+                        this.updateUI();
+                    }
+                    bm.state = stateClone;
                     renderList(container);
-                    this.showUpdateConfirmation(bm.name, modal);
+                    // Only close the manage dialog afterwards if nothing else is pending there.
+                    this.showUpdateConfirmation(bm.name, hasPendingEdits() ? null : modal);
                 }
             };
             btnGroup.appendChild(saveViewBtn);
@@ -338,9 +371,21 @@ class BookmarkBar {
     renderList(listContainer);
 
     const saveBtn = document.getElementById('save-manage-btn');
-    saveBtn?.addEventListener('click', () => {
-        this.bookmarks = tempBookmarks;
-        this.saveBookmarks();
+    saveBtn?.addEventListener('click', async () => {
+        const previous = this.bookmarks;
+        this.bookmarks = tempBookmarks.map(b => ({ name: b.name, state: JSON.parse(JSON.stringify(b.state ?? null)) }));
+        (saveBtn as HTMLButtonElement).disabled = true;
+        const ok = await this.saveBookmarks();
+        (saveBtn as HTMLButtonElement).disabled = false;
+        if (!ok) {
+            this.bookmarks = previous;
+            return;
+        }
+        if (this.activeBookmark) {
+            // Follow a rename of the active bookmark; clear it if it was deleted.
+            const activeCopy = tempBookmarks.find(t => originals.get(t)?.name === this.activeBookmark);
+            this.activeBookmark = activeCopy ? activeCopy.name : null;
+        }
         this.updateUI();
         modal.hide();
     });
@@ -401,14 +446,21 @@ class BookmarkBar {
       }
     });
 
-    saveBtn?.addEventListener('click', () => {
+    saveBtn?.addEventListener('click', async () => {
       const name = input.value.trim();
       if (name) {
         const state = this.onGetState();
         // Clone the state to avoid reference issues
         const stateClone = JSON.parse(JSON.stringify(state));
-        this.bookmarks.push({ name, state: stateClone });
-        this.saveBookmarks();
+        const added = { name, state: stateClone };
+        this.bookmarks.push(added);
+        (saveBtn as HTMLButtonElement).disabled = true;
+        const ok = await this.saveBookmarks();
+        (saveBtn as HTMLButtonElement).disabled = false;
+        if (!ok) {
+          this.bookmarks = this.bookmarks.filter(b => b !== added);
+          return;
+        }
         this.updateUI();
         modal.hide();
       }
@@ -427,7 +479,7 @@ class BookmarkBar {
     });
   }
 
-  private showUpdateConfirmation(bookmarkName: string, manageModal: any) {
+  private showUpdateConfirmation(bookmarkName: string, manageModal: any | null) {
     const confirmModalId = 'bookmark-updated-modal';
     const existingConfirmModal = document.getElementById(confirmModalId);
     if (existingConfirmModal) {
@@ -442,7 +494,7 @@ class BookmarkBar {
               <h5 class="modal-title">Bookmark Updated</h5>
             </div>
             <div class="modal-body pt-2">
-              <p class="mb-0">The bookmark "<strong>${bookmarkName}</strong>" has been updated with the current view settings.</p>
+              <p class="mb-0">The bookmark "<strong>${escapeHtml(bookmarkName)}</strong>" has been updated with the current view settings.</p>
             </div>
           </div>
         </div>
@@ -459,8 +511,8 @@ class BookmarkBar {
     confirmModalElement.addEventListener('hidden.bs.modal', () => {
       setTimeout(() => {
         confirmContainer.remove();
-        // Close the manage modal and return to the view
-        manageModal.hide();
+        // Close the manage modal and return to the view (unless it still has unsaved edits)
+        if (manageModal) manageModal.hide();
       }, 300);
     });
 
