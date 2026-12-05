@@ -66,7 +66,8 @@ export default async function tradeHistoryRequest(req: Request, res: Response) {
       op: opParam,
       dateRange: dateRangeParam,
       columns: columnsParam,
-      groupBy: groupByParam
+      groupBy: groupByParam,
+      tradeId: tradeIdParam
     } = req.query;
 
     // Parse rollup period (default to Daily)
@@ -143,6 +144,11 @@ export default async function tradeHistoryRequest(req: Request, res: Response) {
       symbolsParam.filter(s => typeof s === 'string') as string[] : 
       (typeof symbolsParam === 'string' ? [symbolsParam] : null);
 
+    // Parse tradeId filter (a positive whole number; anything else is ignored)
+    const tradeId = typeof tradeIdParam === 'string' && /^\d+$/.test(tradeIdParam.trim())
+      ? parseInt(tradeIdParam.trim(), 10)
+      : null;
+
     // Parse closedState filter
     const closedState = typeof closedStateParam === 'string' ? closedStateParam : undefined;
 
@@ -204,7 +210,8 @@ export default async function tradeHistoryRequest(req: Request, res: Response) {
       startDateStr,
       finalEndDateStr,
       columns,
-      typeof groupByParam === 'string' ? groupByParam : undefined
+      typeof groupByParam === 'string' ? groupByParam : undefined,
+      tradeId
     );
 
     // Fetch trade history from database

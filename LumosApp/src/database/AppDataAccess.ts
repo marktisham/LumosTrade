@@ -819,8 +819,9 @@ export class AppDataAccess extends DataAccessBase {
       
       const orderByClause = filter.getOrderByClause(includeJoins || !filter.columns);
       
-      const accountJoin = includeJoins || !filter.columns ? 
-        'INNER JOIN Accounts a ON th.AccountID = a.AccountID AND a.Closed = 0' : '';
+      // Always join Accounts: the broker filter (a.BrokerID) needs it, and closed accounts are left out
+      // of every query, whichever columns are selected
+      const accountJoin = 'INNER JOIN Accounts a ON th.AccountID = a.AccountID AND a.Closed = 0';
       const brokerJoin = includeJoins || !filter.columns ? 
         'LEFT JOIN Brokers b ON a.BrokerID = b.BrokerID' : '';
       const tradeJoin = 'INNER JOIN Trades t ON th.TradeID = t.TradeID';

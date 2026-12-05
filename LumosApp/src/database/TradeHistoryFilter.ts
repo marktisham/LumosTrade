@@ -4,6 +4,7 @@
 import { RollupPeriod, RollupUtils } from 'lumostrade';
 
 const VALID_SORT_COLUMNS = [
+  'TradeID',
   'BrokerName',
   'AccountName',
   'Symbol',
@@ -37,6 +38,7 @@ export class TradeHistoryFilter {
   closedState: ClosedState;
   columns: string[] | null; // Optional column filter for optimization
   groupBy: GroupByFilter;
+  tradeId: number | null;
 
   constructor(
     sortColumn: TradeHistorySortColumn = 'AccountName',
@@ -51,7 +53,8 @@ export class TradeHistoryFilter {
     startDate: string | null = null,
     endDate: string | null = null,
     columns: string[] | null = null,
-    groupBy: GroupByFilter = 'symbol'
+    groupBy: GroupByFilter = 'symbol',
+    tradeId: number | null = null
   ) {
     this.sortColumn = sortColumn;
     this.sortDirection = sortDirection;
@@ -66,6 +69,7 @@ export class TradeHistoryFilter {
     this.endDate = endDate;
     this.columns = columns;
     this.groupBy = groupBy;
+    this.tradeId = tradeId;
   }
 
   getOrderByClause(includeAccountsJoin: boolean = true, isGrouped: boolean = false): string {
@@ -82,6 +86,9 @@ export class TradeHistoryFilter {
     // to reference the aggregated columns in the SELECT clause
     if (isGrouped) {
       switch (this.sortColumn) {
+        case 'TradeID':
+          // Grouped rows have no single trade; order by the group's first trade
+          return `MIN(th.TradeID) ${direction}`;
         case 'Symbol':
           return `Symbol ${direction}`;
         case 'Closed':
@@ -110,6 +117,8 @@ export class TradeHistoryFilter {
     // If Accounts table is not joined, fall back to a column that always exists
     if (!includeAccountsJoin) {
       switch (this.sortColumn) {
+        case 'TradeID':
+          return `th.TradeID ${direction}`;
         case 'Symbol':
           return `t.Symbol ${direction}`;
         case 'Closed':
@@ -133,6 +142,8 @@ export class TradeHistoryFilter {
     }
     
     switch (this.sortColumn) {
+      case 'TradeID':
+        return `th.TradeID ${direction}`;
       case 'BrokerName':
         return `b.Name ${direction}, a.Name ${direction}`;
       case 'AccountName':
@@ -181,6 +192,10 @@ export class TradeHistoryFilter {
       conditions.push('a.BrokerID = ?');
     }
 
+    if (this.tradeId !== null) {
+      conditions.push('th.TradeID = ?');
+    }
+
     if (this.symbols && this.symbols.length > 0) {
       const placeholders = this.symbols.map(() => '?').join(', ');
       conditions.push(`t.Symbol IN (${placeholders})`);
@@ -217,6 +232,10 @@ export class TradeHistoryFilter {
     
     if (this.brokerId !== null) {
       params.push(this.brokerId);
+    }
+
+    if (this.tradeId !== null) {
+      params.push(this.tradeId);
     }
 
     if (this.symbols && this.symbols.length > 0) {
@@ -278,6 +297,7 @@ export class TradeHistoryFilter {
     endDate?: string | null,
     columns?: string[] | null,
     groupBy?: string,
+    tradeId?: string | number | null,
     defaultColumn: TradeHistorySortColumn = 'AccountName',
     defaultDirection: SortDirection = 'asc'
   ): TradeHistoryFilter {
@@ -315,6 +335,9 @@ export class TradeHistoryFilter {
     const groupByValue: GroupByFilter = 
       groupBy === 'symbolGroup' ? 'symbolGroup' : 'symbol';
 
+    const tradeIdNum = typeof tradeId === 'string' ? (/^\d+$/.test(tradeId.trim()) ? parseInt(tradeId.trim(), 10) : NaN) : tradeId;
+    const tradeIdValue = typeof tradeIdNum === 'number' && Number.isSafeInteger(tradeIdNum) && tradeIdNum > 0 ? tradeIdNum : null;
+
     return new TradeHistoryFilter(
       validatedColumn,
       validatedDirection,
@@ -328,7 +351,8 @@ export class TradeHistoryFilter {
       startDate || null,
       endDate || null,
       columns || null,
-      groupByValue
+      groupByValue,
+      tradeIdValue
     );
   }
 }
