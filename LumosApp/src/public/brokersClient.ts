@@ -18,6 +18,19 @@ function initETradeAuth(): void {
     authButton.disabled = true;
     authButton.innerHTML = '<span class="spinner-border spinner-border-sm me-2"></span>Initiating...';
 
+    // Open the tab now, while we are still inside the click, so the popup blocker allows it.
+    // It is pointed at the E*TRADE URL once the server returns it.
+    let authWindow: Window | null = null;
+    try {
+      authWindow = window.open('', '_blank');
+      if (authWindow) {
+        authWindow.document.title = 'Connecting to E*TRADE...';
+        authWindow.document.body.textContent = 'Connecting to E*TRADE...';
+      }
+    } catch {
+      authWindow = null;
+    }
+
     try {
       const response = await fetch('/request/brokers', {
         method: 'POST',
@@ -30,8 +43,36 @@ function initETradeAuth(): void {
       const result = await response.json();
 
       if (result.success && result.authUrl) {
-        // Open E*TRADE authorization in a new tab
-        window.open(result.authUrl, '_blank');
+        // Send the tab opened above to the E*TRADE authorization page
+        let tabOpened = false;
+        if (authWindow && !authWindow.closed) {
+          try {
+            authWindow.opener = null;
+            authWindow.location.href = result.authUrl;
+            tabOpened = true;
+          } catch {
+            tabOpened = false;
+          }
+        }
+        // The tab was blocked: show the link so the user can open it themselves
+        let authLink = document.getElementById('etradeAuthLink') as HTMLElement | null;
+        if (!tabOpened) {
+          if (!authLink) {
+            authLink = document.createElement('div');
+            authLink.id = 'etradeAuthLink';
+            authLink.className = 'alert alert-warning small mb-2';
+            verificationForm.insertBefore(authLink, verificationForm.firstChild);
+          }
+          authLink.textContent = 'Your browser blocked the E*TRADE tab. Open this link to authorize: ';
+          const a = document.createElement('a');
+          a.href = result.authUrl;
+          a.target = '_blank';
+          a.rel = 'noopener noreferrer';
+          a.textContent = 'Authorize on E*TRADE';
+          authLink.appendChild(a);
+        } else if (authLink) {
+          authLink.remove();
+        }
         
         // Hide error alert if present
         const errorAlert = document.getElementById('etradeErrorAlert');
@@ -48,6 +89,9 @@ function initETradeAuth(): void {
       }
     } catch (error) {
       console.error('Failed to initiate E*TRADE auth:', error);
+      if (authWindow && !authWindow.closed) {
+        authWindow.close();
+      }
       alert(`Failed to initiate authorization: ${error instanceof Error ? error.message : String(error)}`);
       authButton.disabled = false;
       authButton.innerHTML = '<i class="fa-solid fa-key me-2"></i>Authorize E*TRADE API';

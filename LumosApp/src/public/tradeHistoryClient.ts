@@ -188,7 +188,7 @@ const buildAccountFilterOptions = (): DropdownOption[] => {
       options.push({
         value: `broker:${broker.BrokerID}`,
         label: `All ${groupName}`,
-        labelHtml: `<em>All ${groupName}</em>`,
+        labelHtml: `<em>All ${escapeHtml(groupName)}</em>`,
         group: groupName
       });
     }
@@ -207,7 +207,7 @@ const buildAccountFilterOptions = (): DropdownOption[] => {
       options.push({
         value: `broker:${brokerId}`,
         label: `All ${groupName}`,
-        labelHtml: `<em>All ${groupName}</em>`,
+        labelHtml: `<em>All ${escapeHtml(groupName)}</em>`,
         group: groupName
       });
     }
@@ -339,11 +339,35 @@ let currentViewMode: ViewMode = 'table';
 let currentChartType: ChartType = 'tradeValue';
 let currentDateRange: string = DEFAULT_DATE_RANGE;
 let currentGroupBy: 'symbol' | 'symbolGroup' = 'symbol';
+// Symbols and symbol groups offered by the Symbol filter. They are not narrowed by the symbol filter itself:
+// while a symbol is selected, newly seen values are added instead of replacing the list.
 let distinctSymbols: string[] = [];
+let distinctSymbolGroupIds: number[] = [];
+// The filters (other than symbol) that distinctSymbols/distinctSymbolGroupIds were collected under
+let thSymbolListContext = '';
 let tradeHistoryChart: any = null;
 // Reuse a single BookmarkBar instance to avoid repeated network fetches
 let tradeHistoryBookmarkBar: any = null;
 let dateRangeDropdown: any = null;
+// The last successfully rendered view, put back (with an alert) when a later load fails
+let lastRenderedView: HTMLElement | null = null;
+// The page state that view was rendered with. Filter handlers change the state before loading, so a
+// failed load puts this back too, keeping the state in step with the controls on screen.
+let lastRenderedState: (() => void) | null = null;
+const snapshotTradeHistoryState = (): (() => void) => {
+  const saved = {
+    sort: currentSortState, periodEnd: currentPeriodEnd, rollup: currentRollupPeriod, symbol: currentSymbol,
+    accountID: currentAccountID, closedState: currentClosedState, tradeId: currentTradeFilterId,
+    brokerId: currentBrokerId, viewMode: currentViewMode, chartType: currentChartType,
+    dateRange: currentDateRange, groupBy: currentGroupBy
+  };
+  return () => {
+    currentSortState = saved.sort; currentPeriodEnd = saved.periodEnd; currentRollupPeriod = saved.rollup;
+    currentSymbol = saved.symbol; currentAccountID = saved.accountID; currentClosedState = saved.closedState;
+    currentTradeFilterId = saved.tradeId; currentBrokerId = saved.brokerId; currentViewMode = saved.viewMode;
+    currentChartType = saved.chartType; currentDateRange = saved.dateRange; currentGroupBy = saved.groupBy;
+  };
+};
 
 const fetchTradeHistoryData = async (
   sortState: SortState,
@@ -356,7 +380,8 @@ const fetchTradeHistoryData = async (
   dateRange?: string,
   chartType?: ChartType,
   brokerId?: number | null,
-  groupBy: 'symbol' | 'symbolGroup' = 'symbol'
+  groupBy: 'symbol' | 'symbolGroup' = 'symbol',
+  tradeId: number | null = null
 ): Promise<TradeHistoryApiResponse> => {
   const params = new URLSearchParams();
   params.set('sortKey', sortState.key);
@@ -405,6 +430,11 @@ const fetchTradeHistoryData = async (
   if (closedState && closedState !== 'all') {
     params.set('closedState', closedState);
   }
+
+  // Trade ID is filtered on the server so stats, counts and charts all cover the same rows
+  if (tradeId !== null) {
+    params.set('tradeId', tradeId.toString());
+  }
   
   if (operation) {
     params.set('op', operation);
@@ -412,7 +442,15 @@ const fetchTradeHistoryData = async (
 
   const response = await fetch(`${REQUEST_ENDPOINT}?${params.toString()}`);
   if (!response.ok) {
-    throw new Error(`Failed to fetch trade history: ${response.statusText}`);
+    // The server answers errors with JSON { error, message }; statusText is often empty over HTTP/2
+    let detail = '';
+    try {
+      const body = await response.json();
+      detail = body?.message || body?.error || '';
+    } catch (e) {
+      // Body was not JSON
+    }
+    throw new Error(detail || `Request failed with status ${response.status}`);
   }
   return await response.json();
 };
@@ -1006,7 +1044,7 @@ const renderChart = (container: HTMLElement, tradeHistory: TradeHistoryRow[], ch
           let html = '<table>' +
             '<tr><th>Period:</th><td>' + period + '</td></tr>';
           if (accountNames.length > 0) {
-            html += '<tr><th>Account:</th><td>' + accountNames.join(', ') + '</td></tr>';
+            html += '<tr><th>Account:</th><td>' + accountNames.map(escapeHtml).join(', ') + '</td></tr>';
           }
 
           const isTotalOnly = seriesName === 'Period Gain' && (realizedVal === 0 && unrealizedVal === 0);
@@ -1289,9 +1327,9 @@ const renderChart = (container: HTMLElement, tradeHistory: TradeHistoryRow[], ch
           const computedTotal = realizedVal + unrealizedVal;
 
           let html = '<table>' +
-            '<tr><th colspan="2"><strong>' + symbol + '</strong></th></tr>';
+            '<tr><th colspan="2"><strong>' + escapeHtml(symbol) + '</strong></th></tr>';
           if (accountNames.length > 0) {
-            html += '<tr><th>Accounts:</th><td>' + accountNames.join(', ') + '</td></tr>';
+            html += '<tr><th>Accounts:</th><td>' + accountNames.map(escapeHtml).join(', ') + '</td></tr>';
           }
 
           const isTotalOnly = seriesName === 'Period Gain' && (realizedVal === 0 && unrealizedVal === 0);
@@ -1490,7 +1528,7 @@ const renderChart = (container: HTMLElement, tradeHistory: TradeHistoryRow[], ch
         }
       },
       yAxis: {
-        title: { text: 'Current Value' },
+        title: { text: (chartType === 'tradeGain' || chartType === 'tradeGainStacked') ? 'Total Gain' : 'Current Value' },
         gridLineColor: 'rgba(255,255,255,0.06)',
         gridLineWidth: 1,
         labels: {
@@ -1510,10 +1548,10 @@ const renderChart = (container: HTMLElement, tradeHistory: TradeHistoryRow[], ch
           const accountName = this.point.accountName || '';
           const isGainChart = chartType === 'tradeGain' || chartType === 'tradeGainStacked';
           const label = isGainChart ? 'Gain:' : 'Value:';
-          const accountRow = accountName ? '<tr><th>Account:</th><td>' + accountName + '</td></tr>' : '';
+          const accountRow = accountName ? '<tr><th>Account:</th><td>' + escapeHtml(accountName) + '</td></tr>' : '';
           
           return '<table>' +
-            '<tr><th colspan="2"><strong>' + seriesName + '</strong></th></tr>' +
+            '<tr><th colspan="2"><strong>' + escapeHtml(seriesName) + '</strong></th></tr>' +
             accountRow +
             '<tr><th>Period:</th><td>' + period + '</td></tr>' +
             '<tr><th>' + label + '</th><td style="text-align: right">' + value + '</td></tr>' +
@@ -1820,6 +1858,12 @@ const renderTradeHistoryTable = (
   quotesAsOf: string | null
 ) => {
   const wrapper = document.createElement('div');
+
+  // One row set for the trade count, stats, table, row count and charts. The broker and trade ID filters
+  // are applied on the server; the broker check here only keeps the client consistent with it.
+  const filteredRows = currentBrokerId != null
+    ? tradeHistory.filter(r => r.BrokerID === currentBrokerId)
+    : tradeHistory;
   
   // Date display with right-aligned trade count (show in table mode or when periodSymbolGain chart is selected)
   if (viewMode === 'table' || (viewMode === 'chart' && chartType === 'periodSymbolGain')) {
@@ -1830,7 +1874,7 @@ const renderTradeHistoryTable = (
     dateDisplay.className = `mb-3 d-flex justify-content-between align-items-center ${latestClass} rounded px-3 py-2`;
     const latestBadge = isLatestPeriod ? ' <span class="badge bg-light text-success ms-2">LATEST</span>' : '';
     const leftHtml = `<div class="text-start"><strong>${dateRangeText}</strong>${latestBadge}</div>`;
-    const tradeCount = tradeHistory ? tradeHistory.length : 0;
+    const tradeCount = filteredRows.length;
     const rightClass = isLatestPeriod ? 'text-end text-white small' : 'text-end text-muted small';
     const rightHtml = `<div class="${rightClass}">${tradeCount} ${tradeCount === 1 ? 'trade' : 'trades'}</div>`;
     dateDisplay.innerHTML = leftHtml + rightHtml;
@@ -1839,7 +1883,7 @@ const renderTradeHistoryTable = (
   
   // Stats section (pass rollupPeriod so labels can be period-aware) - only show when in table mode
   if (viewMode === 'table') {
-    renderStatsSection(wrapper, tradeHistory, asOf, rollupPeriod);
+    renderStatsSection(wrapper, filteredRows, asOf, rollupPeriod);
   }
   
   // Chart container and controls (only show in chart mode)
@@ -2021,16 +2065,6 @@ const renderTradeHistoryTable = (
   // Toolbar
   renderToolbar(wrapper, onReset, onPrevPeriod, onNextPeriod, onLatest, onRollupChange, onRefreshQuotes, onResyncBrokers, rollupPeriod, onViewModeChange, viewMode, groupBy, onGroupByChange, quotesAsOf, chartType);
   
-  // Apply broker filter client-side for table rendering
-  let filteredRows = currentBrokerId != null
-    ? tradeHistory.filter(r => r.BrokerID === currentBrokerId)
-    : tradeHistory;
-
-  // Apply tradeId filter client-side if present
-  if (currentTradeFilterId !== null) {
-    filteredRows = filteredRows.filter(r => r.TradeID === currentTradeFilterId);
-  }
-
   // Render table (headers, filters, and body)
   const table = document.createElement('table');
   table.className = 'table table-hover table-sm align-middle';
@@ -2101,8 +2135,8 @@ const renderTradeHistoryTable = (
       input.style.width = '70px';
       if (currentTradeFilterId !== null) input.value = currentTradeFilterId.toString();
       input.addEventListener('change', () => {
-        const val = input.value.trim();
-        handleTradeIdFilterChange(val ? parseInt(val, 10) : null);
+        const tradeIdValue = parseInt(input.value.trim(), 10);
+        handleTradeIdFilterChange(Number.isFinite(tradeIdValue) && tradeIdValue > 0 ? tradeIdValue : null);
       });
       filterCell.appendChild(input);
     }
@@ -2114,15 +2148,14 @@ const renderTradeHistoryTable = (
       if (lumosSymbolGroups) {
         const distinctSymbolSet = new Set(distinctSymbols);
         lumosSymbolGroups.forEach(sg => {
-          if (sg.Symbols) {
-            const groupSymbols = sg.Symbols.split(',').map(s => s.trim());
-            if (groupSymbols.some(s => distinctSymbolSet.has(s))) {
-               options.push({
-                 value: `group:${sg.ID}`,
-                 label: sg.Name,
-                 group: 'Symbol Groups'
-               });
-            }
+          if (sg.ID === null) return;
+          const groupSymbols = sg.Symbols ? sg.Symbols.split(',').map(s => s.trim()) : [];
+          if (distinctSymbolGroupIds.includes(sg.ID) || groupSymbols.some(s => distinctSymbolSet.has(s))) {
+             options.push({
+               value: `group:${sg.ID}`,
+               label: sg.Name,
+               group: 'Symbol Groups'
+             });
           }
         });
       }
@@ -2135,6 +2168,17 @@ const renderTradeHistoryTable = (
           group: 'Symbols'
         });
       });
+
+      // Always offer the selected value, even when it has no rows, so the dropdown shows the active filter
+      if (currentSymbol && !options.some(o => o.value === currentSymbol)) {
+        if (currentSymbol.startsWith('group:')) {
+          const selectedGroupId = parseInt(currentSymbol.substring(6), 10);
+          const selectedGroup = lumosSymbolGroups?.find(sg => sg.ID === selectedGroupId);
+          options.unshift({ value: currentSymbol, label: selectedGroup ? selectedGroup.Name : currentSymbol, group: 'Symbol Groups' });
+        } else {
+          options.push({ value: currentSymbol, label: currentSymbol, group: 'Symbols' });
+        }
+      }
 
       const dropdown = (window as any).createSearchableDropdown(
         options,
@@ -2513,7 +2557,7 @@ const renderTradeHistoryTable = (
         if (col.key === 'TradeID' && row.TradeID) {
           const badgeClass = row.Closed === false ? 'badge-open' : 'badge-closed';
           const badgeText = row.Closed === false ? 'OPEN' : 'CLOSED';
-          cellContent = `<div><a href="/trades?tradeId=${row.TradeID}" class="text-decoration-none" style="color: inherit;">${raw}</a><div><span class="badge mt-1 ${badgeClass}" style="border:1px solid rgba(0,0,0,0.05)">${badgeText}</span></div></div>`;
+          cellContent = `<div><a href="/trades?tradeId=${encodeURIComponent(String(row.TradeID))}" class="text-decoration-none" style="color: inherit;">${escapeHtml(raw)}</a><div><span class="badge mt-1 ${badgeClass}" style="border:1px solid rgba(0,0,0,0.05)">${badgeText}</span></div></div>`;
         } else if (col.key === 'AccountName') {
           const rollupMap: Record<number, string> = { 1: 'daily', 2: 'weekly', 3: 'monthly' };
           const rollupStr = rollupMap[currentRollupPeriod] || 'daily';
@@ -2562,13 +2606,12 @@ const renderTradeHistoryTable = (
 
         if (cellContent) {
           td.innerHTML = cellContent;
+        } else if (col.formatter) {
+          // Formatters build their own markup from numbers and fixed labels
+          td.innerHTML = raw;
         } else {
-          const hasHtml = /<\/?[a-z][\s\S]*>/i.test(raw);
-          if (hasHtml) {
-            td.innerHTML = raw;
-          } else {
-            td.textContent = raw;
-          }
+          // Database text (symbols, symbol group names) is never treated as HTML
+          td.textContent = raw;
         }
         
         tr.appendChild(td);
@@ -2592,9 +2635,11 @@ const renderTradeHistoryTable = (
   }
   
   wrapper.appendChild(table);
-  ensureRenderRowCount(wrapper, tradeHistory.length, viewMode === 'chart' ? 'charted' : 'displayed');
+  ensureRenderRowCount(wrapper, filteredRows.length, viewMode === 'chart' ? 'charted' : 'displayed');
   
   mountPoint.replaceChildren(wrapper);
+  lastRenderedView = wrapper;
+  lastRenderedState = snapshotTradeHistoryState();
 
   const initBootstrapTooltips = () => {
     const bs = (window as any).bootstrap;
@@ -2627,7 +2672,7 @@ const renderTradeHistoryTable = (
   if (viewMode === 'chart') {
     const chartContainer = document.getElementById('tradeHistory-chart-container');
     if (chartContainer) {
-      renderChart(chartContainer, tradeHistory, chartType);
+      renderChart(chartContainer, filteredRows, chartType);
     }
     
     // Initialize date range dropdown after chart container is in DOM
@@ -2657,9 +2702,11 @@ const initializeDateRangeDropdown = () => {
   }
   
   if (dateRangeDropdown) {
-    // Already initialized, just update the value and accountId if needed
+    // Already initialized: update the value and accountId, then bind to the dropdown elements that were
+    // rebuilt by this render (the handlers are on those elements, so the old ones go away with them)
     dateRangeDropdown.setValue(currentDateRange);
     dateRangeDropdown.setAccountId(currentAccountID);
+    dateRangeDropdown.initEventHandlers();
     return;
   }
   
@@ -2752,28 +2799,45 @@ const loadTradeHistoryData = async (
       useRangeMode ? currentDateRange : undefined,
       useRangeMode ? currentChartType : undefined,
       currentBrokerId,
-      groupBy
+      groupBy,
+      currentTradeFilterId
     );
     if (sequence !== loadSequence) { if (loadingTimer) clearTimeout(loadingTimer); return; }
 
     // Preserve any server-provided quotes timestamp for later display
     (mountPoint as any).__serverQuotesAsOf = (data as any).quotesAsOf ?? null;
 
-    // Client-side fallback sorting for TradeID when server doesn't honor it
-    if (currentSortState.key === 'TradeID') {
-      const dir = currentSortState.direction === 'asc' ? 1 : -1;
-      data.tradeHistory.sort((a, b) => (Number(a.TradeID) - Number(b.TradeID)) * dir);
-    }
-
     currentSortState = data.sort as SortState;
-    currentPeriodEnd = data.periodEnd;
+    // Range (chart) responses have no period end; keep the table's period for when the user switches back
+    if (data.periodEnd) currentPeriodEnd = data.periodEnd;
     currentRollupPeriod = data.rollupPeriod;
     currentSymbol = symbol;
     currentAccountID = accountID;
     currentClosedState = closedState;
     
-    // Extract distinct symbols from the data
-    distinctSymbols = [...new Set(data.tradeHistory.map(row => row.Symbol))].sort();
+    // Collect the symbols and symbol groups for the Symbol filter. In "Group by Symbol Groups" mode a row's
+    // Symbol is the group name for grouped trades, so map known group names to their group option.
+    const symbolGroupIdByName = new Map<string, number>();
+    (lumosSymbolGroups || []).forEach(sg => { if (sg.ID !== null) symbolGroupIdByName.set(sg.Name, sg.ID); });
+    // While a symbol is selected, add to the earlier list rather than replacing it, but only while the
+    // filters that decide which symbols exist are unchanged. The period and date range are left out:
+    // symbols seen in another period are still valid choices.
+    const symbolListContext = JSON.stringify([accountID, currentBrokerId, closedState, groupBy, currentTradeFilterId]);
+    const keepSymbols = !!symbol && symbolListContext === thSymbolListContext;
+    thSymbolListContext = symbolListContext;
+    const seenSymbols = new Set<string>(keepSymbols ? distinctSymbols : []);
+    const seenGroupIds = new Set<number>(keepSymbols ? distinctSymbolGroupIds : []);
+    data.tradeHistory.forEach(row => {
+      if (row.Symbol === null || row.Symbol === undefined) return;
+      const groupId = groupBy === 'symbolGroup' ? symbolGroupIdByName.get(row.Symbol) : undefined;
+      if (groupId !== undefined) {
+        seenGroupIds.add(groupId);
+      } else {
+        seenSymbols.add(row.Symbol);
+      }
+    });
+    distinctSymbols = [...seenSymbols].sort();
+    distinctSymbolGroupIds = [...seenGroupIds];
     
     
     if (loadingTimer) { clearTimeout(loadingTimer); loadingTimer = null; }
@@ -2847,11 +2911,33 @@ const loadTradeHistoryData = async (
     if (sequence !== loadSequence) { if (loadingTimer) clearTimeout(loadingTimer); return; }
     console.error('[tradeHistoryClient] Error loading trade history:', error);
     if (loadingTimer) { clearTimeout(loadingTimer); loadingTimer = null; }
-    mountPoint.innerHTML = `
-      <div class="alert alert-danger">
-        <strong>Error loading trade history:</strong> ${error instanceof Error ? error.message : 'Unknown error'}
-      </div>
-    `;
+    const message = error instanceof Error && error.message ? error.message : 'Unknown error';
+    const errorUtils = (window as any).LumosErrorUtils;
+    if (lastRenderedView && errorUtils) {
+      // Keep the toolbar and filters usable: put the last view back (the loading spinner may have replaced it)
+      if (!mountPoint.contains(lastRenderedView)) mountPoint.replaceChildren(lastRenderedView);
+      if (lastRenderedState) lastRenderedState();
+      errorUtils.displayDismissibleError(mountPoint, message, 'Error loading trade history');
+    } else {
+      // Nothing to keep yet: show the error with a way to retry
+      const alert = document.createElement('div');
+      alert.className = 'alert alert-danger d-flex justify-content-between align-items-center gap-3';
+      const text = document.createElement('div');
+      const title = document.createElement('strong');
+      title.textContent = 'Error loading trade history:';
+      text.appendChild(title);
+      text.appendChild(document.createTextNode(' ' + message));
+      const retryBtn = document.createElement('button');
+      retryBtn.type = 'button';
+      retryBtn.className = 'btn btn-sm btn-outline-danger';
+      retryBtn.textContent = 'Retry';
+      retryBtn.addEventListener('click', () => {
+        loadTradeHistoryData(periodEnd, rollupPeriod, symbol, accountID, closedState, operation, groupBy);
+      });
+      alert.appendChild(text);
+      alert.appendChild(retryBtn);
+      mountPoint.replaceChildren(alert);
+    }
   }
 };
 

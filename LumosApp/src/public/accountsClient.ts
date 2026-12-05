@@ -18,6 +18,7 @@ type AccountBalanceRow = {
   Comment: string | null;
   BalanceUpdateTime: string | null;
   PeriodEnd: string | null;
+  PeriodStart?: string | null;
   DrawdownFromATH: number | null;
   DrawdownPctFromATH: number | null;
   AllTimeHigh: number | null;
@@ -154,6 +155,11 @@ const getColumnLabel = (key: ColumnKey, rollupPeriod: RollupPeriod): string => {
   return labelMap[key] || String(key);
 };
 
+// Account History takes its rollup period as 'daily' | 'weekly' | 'monthly'
+const getAccountHistoryRollupParam = (rollupPeriod: RollupPeriod): string =>
+  rollupPeriod === 2 ? 'weekly' : (rollupPeriod === 3 ? 'monthly' : 'daily');
+
+// Formatters return HTML: escape every value that comes from the database or the user.
 const getColumns = (rollupPeriod: RollupPeriod): ColumnConfig[] => [
   {
     key: 'BrokerName' as any,
@@ -162,8 +168,8 @@ const getColumns = (rollupPeriod: RollupPeriod): ColumnConfig[] => [
     sortable: true,
     formatter: (row) => {
       if (!row.BrokerName) return '—';
-      if (!row.BrokerID) return row.BrokerName;
-      return `<a href="/accountHistory?brokerId=${row.BrokerID}&rollupPeriod=${rollupPeriod}" class="text-decoration-none" style="color: inherit; cursor: pointer;">${row.BrokerName}</a>`;
+      if (!row.BrokerID) return escapeHtml(row.BrokerName);
+      return `<a href="/accountHistory?brokerId=${row.BrokerID}&rollupPeriod=${getAccountHistoryRollupParam(rollupPeriod)}" class="text-decoration-none" style="color: inherit; cursor: pointer;">${escapeHtml(row.BrokerName)}</a>`;
     }
   },
   { 
@@ -172,9 +178,9 @@ const getColumns = (rollupPeriod: RollupPeriod): ColumnConfig[] => [
     dataType: 'string', 
     sortable: true,
     formatter: (row) => {
-      if (row.AccountID === null) return row.Name;
+      if (row.AccountID === null) return escapeHtml(row.Name);
       // Use the default text color but show pointer cursor for clickable account name
-      return `<a href="/accountHistory?accountId=${row.AccountID}&rollupPeriod=${rollupPeriod}" class="text-decoration-none" style="color: inherit; cursor: pointer;">${row.Name}</a>`;
+      return `<a href="/accountHistory?accountId=${row.AccountID}&rollupPeriod=${getAccountHistoryRollupParam(rollupPeriod)}" class="text-decoration-none" style="color: inherit; cursor: pointer;">${escapeHtml(row.Name)}</a>`;
     }
   },
   {
@@ -255,7 +261,15 @@ const getColumns = (rollupPeriod: RollupPeriod): ColumnConfig[] => [
       
       // Build tooltip content
       let tooltip = '';
-      if (row.AllTimeHigh !== null) {
+      if (!currentIsLatestPeriod && row.Balance !== null) {
+        // A past period's drawdown is measured from the high as of that period (see AppDataAccess.GetMostRecentAccountHistory),
+        // which is the period's balance plus its drawdown. The stored all-time high and its date are the latest ones, so don't show them here.
+        const periodEndDate = parseDateForEasternDisplay(row.PeriodEnd);
+        const asOfLabel = periodEndDate
+          ? ` as of ${new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', year: 'numeric', month: 'short', day: 'numeric' }).format(periodEndDate)}`
+          : '';
+        tooltip += `All Time High${asOfLabel}: ${formatCurrency(row.Balance + row.DrawdownFromATH)}*\n`;
+      } else if (row.AllTimeHigh !== null) {
         tooltip += `All Time High: ${formatCurrency(row.AllTimeHigh)}*`;
         if (row.AllTimeHighDate) {
           const athDate = parseDateForEasternDisplay(row.AllTimeHighDate);
@@ -301,7 +315,7 @@ const getColumns = (rollupPeriod: RollupPeriod): ColumnConfig[] => [
       } else {
         tooltip = 'Click to set ATH range start.';
       }
-      const tooltipAttr = ` title="${tooltip}"`;
+      const tooltipAttr = ` title="${escapeHtml(tooltip)}"`;
       return `<span${tooltipAttr}>${drawdownFormatted}${pctFormatted}</span>`;
     }
   },
@@ -325,8 +339,12 @@ const getColumns = (rollupPeriod: RollupPeriod): ColumnConfig[] => [
       const dateOnly = typeof row.PeriodEnd === 'string' && row.PeriodEnd.length >= 10 
         ? row.PeriodEnd.substring(0, 10) 
         : row.PeriodEnd;
+      // A weekly or monthly row counts the orders of the whole period, so link to all of its days
+      const dateParams = rollupPeriod !== 1 && row.PeriodStart
+        ? `executedDate=${encodeURIComponent(row.PeriodStart)}&executedDateEnd=${encodeURIComponent(dateOnly)}`
+        : `executedDate=${encodeURIComponent(dateOnly)}`;
       const accountParam = row.AccountID !== null ? `&accountId=${row.AccountID}` : '';
-      return `<a href="/orders?executedDate=${encodeURIComponent(dateOnly)}${accountParam}" class="text-decoration-none">${row.OrdersExecuted}</a>`;
+      return `<a href="/orders?${dateParams}${accountParam}" class="text-decoration-none">${row.OrdersExecuted}</a>`;
     }
   },
   {
@@ -336,7 +354,7 @@ const getColumns = (rollupPeriod: RollupPeriod): ColumnConfig[] => [
     sortable: false,
     formatter: (row) => {
       // Return comment text with edit button in a flex container
-      const commentText = row.Comment || '';
+      const commentText = escapeHtml(row.Comment || '');
       const editIcon = `<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" fill="currentColor" class="bi bi-pencil" viewBox="0 0 16 16"><path d="M12.146.146a.5.5 0 0 1 .708 0l3 3a.5.5 0 0 1 0 .708l-10 10a.5.5 0 0 1-.168.11l-5 2a.5.5 0 0 1-.65-.65l2-5a.5.5 0 0 1 .11-.168l10-10zM11.207 2.5 13.5 4.793 14.793 3.5 12.5 1.207 11.207 2.5zm1.586 3L10.5 3.207 4 9.707V10h.5a.5.5 0 0 1 .5.5v.5h.5a.5.5 0 0 1 .5.5v.5h.293l6.5-6.5zm-9.761 5.175-.106.106-1.528 3.821 3.821-1.528.106-.106A.5.5 0 0 1 5 12.5V12h-.5a.5.5 0 0 1-.5-.5V11h-.5a.5.5 0 0 1-.468-.325z"/></svg>`;
       return `<div class="comment-cell-wrapper" data-account-id="${row.AccountID}" style="display: flex; align-items: center; justify-content: space-between; gap: 8px; cursor: pointer;"><span class="comment-text" style="flex: 1; word-wrap: break-word; overflow-wrap: break-word;">${commentText}</span><span class="comment-edit-icon" style="color: #adb5bd; flex-shrink: 0;">${editIcon}</span></div>`;
     }
@@ -358,6 +376,13 @@ const splitHeaderLabel = (label: string, sortIndicator: string = ''): string => 
 
 // Access Highcharts from window object (loaded via CDN)
 const Highcharts = (window as any).Highcharts;
+
+// The pie charts on screen, destroyed before the table is rendered again so they don't leak
+let accountsPieCharts: any[] = [];
+const destroyAccountsPieCharts = () => {
+  accountsPieCharts.forEach(chart => { try { chart.destroy(); } catch (err) { /* ignore */ } });
+  accountsPieCharts = [];
+};
 
 const renderAccountsPieCharts = (container: HTMLElement, accounts: AccountBalanceRow[]) => {
   if (!Highcharts) {
@@ -414,7 +439,7 @@ const renderAccountsPieCharts = (container: HTMLElement, accounts: AccountBalanc
   });
 
   // Render Balance pie chart
-  Highcharts.chart(leftChartContainer, {
+  accountsPieCharts.push(Highcharts.chart(leftChartContainer, {
     chart: {
       type: 'pie',
       backgroundColor: 'transparent'
@@ -455,10 +480,10 @@ const renderAccountsPieCharts = (container: HTMLElement, accounts: AccountBalanc
     credits: {
       enabled: false
     }
-  });
+  }));
 
   // Render Invested Amount pie chart
-  Highcharts.chart(rightChartContainer, {
+  accountsPieCharts.push(Highcharts.chart(rightChartContainer, {
     chart: {
       type: 'pie',
       backgroundColor: 'transparent'
@@ -499,7 +524,7 @@ const renderAccountsPieCharts = (container: HTMLElement, accounts: AccountBalanc
     credits: {
       enabled: false
     }
-  });
+  }));
 };
 
 // Combined all-time high and drawdown of the accounts shown, from the latest response (see AppDataAccess.GetCombinedAllTimeHigh)
@@ -672,59 +697,17 @@ const renderToolbar = (
   refreshOnlyBalancesBtn.title = 'Refresh Balances';
   refreshOnlyBalancesBtn.innerHTML = '<i class="fa-solid fa-arrow-rotate-right" aria-hidden="true"></i> Balances';
 
-  refreshOnlyBalancesBtn.addEventListener('click', async (e) => {
+  refreshOnlyBalancesBtn.addEventListener('click', (e) => {
     e.preventDefault();
-    const mountPoint = document.querySelector('[data-accounts-table-root]') as HTMLElement | null;
-    if (!mountPoint) return;
-    let refreshTimer: number | null = window.setTimeout(() => setLoadingState(mountPoint, 'Refreshing Balances...'), 250);
-    try {
-      const data = await fetchRefreshBalancesData(currentSortState, currentPeriodEnd || undefined, currentRollupPeriod);
-      if (refreshTimer) { clearTimeout(refreshTimer); refreshTimer = null; }
-      currentSortState = data.sort as SortState;
-      currentPeriodEnd = data.periodEnd;
-      currentRollupPeriod = data.rollupPeriod;
-
-      // Render table first so the date bar placeholder exists
-      currentCombinedATH = data.combinedAllTimeHigh ?? null;
-      renderAccountsTable(mountPoint, data.accounts, data.asOf, currentSortState, handleSort, handlePreviousPeriod, handleNextPeriod, handleLatestPeriod, currentRollupPeriod, handleRollupPeriodChange, data.refreshErrors, data.operationType);
-      updateDateDisplay(data.periodStart, data.periodEnd, data.isLatestPeriod, data.rollupPeriod, data.accounts ? data.accounts.length : 0);
-      updateNavigationButtons(data.isLatestPeriod);
-    } catch (err) {
-      console.error('[accountsClient] Refresh balances failed', err);
-      if (refreshTimer) { clearTimeout(refreshTimer); refreshTimer = null; }
-      if (mountPoint) {
-        (window as any).LumosErrorUtils.displayDismissibleError(mountPoint, err instanceof Error ? err.message : String(err), 'Failed to refresh balances');
-      }
-    }
+    loadAccountsData(currentPeriodEnd || undefined, currentRollupPeriod, 'refreshBalances');
   });
 
   refreshBalancesBtn.title = 'Resync Orders';
   refreshBalancesBtn.innerHTML = '<i class="fa-solid fa-arrow-rotate-right" aria-hidden="true"></i> Orders';
 
-  refreshBalancesBtn.addEventListener('click', async (e) => {
+  refreshBalancesBtn.addEventListener('click', (e) => {
     e.preventDefault();
-    const mountPoint = document.querySelector('[data-accounts-table-root]') as HTMLElement | null;
-    if (!mountPoint) return;
-    let refreshTimer: number | null = window.setTimeout(() => setLoadingState(mountPoint, 'Refreshing Orders...'), 250);
-    try {
-      const data = await fetchRefreshAccountsData(currentSortState, currentPeriodEnd || undefined, currentRollupPeriod);
-      if (refreshTimer) { clearTimeout(refreshTimer); refreshTimer = null; }
-      currentSortState = data.sort as SortState;
-      currentPeriodEnd = data.periodEnd;
-      currentRollupPeriod = data.rollupPeriod;
-      
-      // Render table first so the date bar placeholder exists
-      currentCombinedATH = data.combinedAllTimeHigh ?? null;
-      renderAccountsTable(mountPoint, data.accounts, data.asOf, currentSortState, handleSort, handlePreviousPeriod, handleNextPeriod, handleLatestPeriod, currentRollupPeriod, handleRollupPeriodChange, data.refreshErrors, data.operationType);
-      updateDateDisplay(data.periodStart, data.periodEnd, data.isLatestPeriod, data.rollupPeriod, data.accounts ? data.accounts.length : 0);
-      updateNavigationButtons(data.isLatestPeriod);
-    } catch (err) {
-      console.error('[accountsClient] Resync orders failed', err);
-      if (refreshTimer) { clearTimeout(refreshTimer); refreshTimer = null; }
-      if (mountPoint) {
-        (window as any).LumosErrorUtils.displayDismissibleError(mountPoint, err instanceof Error ? err.message : String(err), 'Failed to resync orders');
-      }
-    }
+    loadAccountsData(currentPeriodEnd || undefined, currentRollupPeriod, 'refresh');
   });
 
   // Order: Previous/Next/Latest, (gap), Rollup selector, (gap), Resync Brokers
@@ -922,6 +905,7 @@ const renderAccountsTable = (
   renderStatsSection(wrapper, accounts, asOf, rollupPeriod);
   
   // Render pie charts with animation
+  destroyAccountsPieCharts();
   let chartsAnimated: HTMLElement | null = null;
   if (showCharts) {
     renderAccountsPieCharts(wrapper, accounts);
@@ -1134,7 +1118,7 @@ const renderAccountsTable = (
         td.setAttribute('data-account-name', account.Name || '');
       }
       
-      const raw = col.formatter ? col.formatter(account) : String(account[col.key] ?? '');
+      const raw = col.formatter ? col.formatter(account) : escapeHtml(account[col.key] ?? '');
 
       // Handle Daily Transfers with tooltip
       if (col.key === 'TransferAmount' && account.TransferDescription) {
@@ -1142,13 +1126,8 @@ const renderAccountsTable = (
         td.title = account.TransferDescription;
         td.style.cursor = 'help';
       } else {
-        // If formatter returned HTML (e.g., colored span), insert as HTML
-        const hasHtml = /<\/?[a-z][\s\S]*>/i.test(raw);
-        if (hasHtml) {
-          td.innerHTML = raw;
-        } else {
-          td.textContent = raw;
-        }
+        // Formatters return HTML with their values escaped (e.g., colored span, links)
+        td.innerHTML = raw;
       }
 
       // Preserve whitespace for formatted values
@@ -1188,14 +1167,13 @@ const attachCommentEditHandlers = (container: HTMLElement) => {
       const td = wrapperEl.closest('td');
       if (!td) return;
       
-      // Get current comment text
-      const commentSpan = td.querySelector('.comment-text');
-      const currentComment = commentSpan?.textContent || '';
-      
-      // Replace cell content with edit UI
+      // Get the current comment from the row data (the cell's text could differ from what was saved)
+      const currentComment = lastLoadedAccounts?.find(a => a.AccountID === accountId)?.Comment ?? '';
+
+      // Replace cell content with edit UI (the input's value is set below, not written into the HTML)
       td.innerHTML = `
         <div class="d-flex align-items-center gap-2">
-          <input type="text" class="form-control form-control-sm comment-input" value="${currentComment.replace(/"/g, '&quot;')}" style="flex: 1;" />
+          <input type="text" class="form-control form-control-sm comment-input" style="flex: 1;" />
           <button class="btn btn-success btn-sm comment-save-btn" title="Save">
             <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" fill="currentColor" class="bi bi-check-lg" viewBox="0 0 16 16"><path d="M12.736 3.97a.733.733 0 0 1 1.047 0c.286.289.29.756.01 1.05L7.88 12.01a.733.733 0 0 1-1.065.02L3.217 8.384a.757.757 0 0 1 0-1.06.733.733 0 0 1 1.047 0l3.052 3.093 5.4-6.425a.247.247 0 0 1 .02-.022Z"/></svg>
           </button>
@@ -1208,6 +1186,7 @@ const attachCommentEditHandlers = (container: HTMLElement) => {
       const input = td.querySelector('.comment-input') as HTMLInputElement;
       const saveBtn = td.querySelector('.comment-save-btn');
       const cancelBtn = td.querySelector('.comment-cancel-btn');
+      if (input) input.value = currentComment;
       
       // Focus the input
       input?.focus();
@@ -1216,7 +1195,7 @@ const attachCommentEditHandlers = (container: HTMLElement) => {
       // Cancel handler
       const handleCancel = () => {
         const editIcon = `<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" fill="currentColor" class="bi bi-pencil" viewBox="0 0 16 16"><path d="M12.146.146a.5.5 0 0 1 .708 0l3 3a.5.5 0 0 1 0 .708l-10 10a.5.5 0 0 1-.168.11l-5 2a.5.5 0 0 1-.65-.65l2-5a.5.5 0 0 1 .11-.168l10-10zM11.207 2.5 13.5 4.793 14.793 3.5 12.5 1.207 11.207 2.5zm1.586 3L10.5 3.207 4 9.707V10h.5a.5.5 0 0 1 .5.5v.5h.5a.5.5 0 0 1 .5.5v.5h.293l6.5-6.5zm-9.761 5.175-.106.106-1.528 3.821 3.821-1.528.106-.106A.5.5 0 0 1 5 12.5V12h-.5a.5.5 0 0 1-.5-.5V11h-.5a.5.5 0 0 1-.468-.325z"/></svg>`;
-        td.innerHTML = `<div class="comment-cell-wrapper" data-account-id="${accountId}" style="display: flex; align-items: center; justify-content: space-between; gap: 8px; cursor: pointer;"><span class="comment-text" style="flex: 1; word-wrap: break-word; overflow-wrap: break-word;">${currentComment}</span><span class="comment-edit-icon" style="color: #adb5bd; flex-shrink: 0;">${editIcon}</span></div>`;
+        td.innerHTML = `<div class="comment-cell-wrapper" data-account-id="${accountId}" style="display: flex; align-items: center; justify-content: space-between; gap: 8px; cursor: pointer;"><span class="comment-text" style="flex: 1; word-wrap: break-word; overflow-wrap: break-word;">${escapeHtml(currentComment)}</span><span class="comment-edit-icon" style="color: #adb5bd; flex-shrink: 0;">${editIcon}</span></div>`;
         attachCommentEditHandlers(container);
         attachAthConfigHandlers(container);
       };
@@ -1248,28 +1227,8 @@ const attachCommentEditHandlers = (container: HTMLElement) => {
             throw new Error(`Failed to save comment: ${response.statusText}`);
           }
           
-          // Refresh the table to show updated data
-          const mountPoint = document.querySelector('[data-accounts-table-root]') as HTMLElement;
-          if (mountPoint) {
-            const data = await fetchAccountsData(currentSortState, currentPeriodEnd || undefined, currentRollupPeriod);
-            
-            // Compute updatesAsOfRendered
-            let updatesAsOfRendered: string | null = null;
-            const updateTimes = data.accounts
-              .map(a => a.BalanceUpdateTime)
-              .filter((t): t is string => t !== null && t !== undefined)
-              .map(t => new Date(t))
-              .filter(d => !isNaN(d.getTime()));
-            if (updateTimes.length > 0) {
-              const maxMs = Math.max(...updateTimes.map(d => d.getTime()));
-              updatesAsOfRendered = dateFormatter.format(new Date(maxMs));
-            }
-            
-            currentCombinedATH = data.combinedAllTimeHigh ?? null;
-            renderAccountsTable(mountPoint, data.accounts, data.asOf, currentSortState, handleSort, handlePreviousPeriod, handleNextPeriod, handleLatestPeriod, currentRollupPeriod, handleRollupPeriodChange, undefined);
-            updateDateDisplay(data.periodStart, data.periodEnd, data.isLatestPeriod, data.rollupPeriod, data.accounts ? data.accounts.length : 0);
-            updateNavigationButtons(data.isLatestPeriod);
-          }
+          // Reload the table to show updated data (and keep the row data used to prefill the next edit current)
+          await loadAccountsData(currentPeriodEnd || undefined, currentRollupPeriod);
         } catch (err) {
           console.error('[accountsClient] Failed to save comment:', err);
           alert(`Failed to save comment: ${err instanceof Error ? err.message : String(err)}`);
@@ -1324,7 +1283,7 @@ const showAthModal = (accountId: number, accountName: string, accountData?: Acco
   // Set account info text
   const accountInfo = document.getElementById('ath-modal-account-info');
   if (accountInfo) {
-    accountInfo.innerHTML = `Configure the All Time High calculation range start for account <i>${accountName}</i>.`;
+    accountInfo.innerHTML = `Configure the All Time High calculation range start for account <i>${escapeHtml(accountName)}</i>.`;
   }
   
   // Show current range start if exists (we'd need to add this to the response - for now, we'll skip this part)
@@ -1444,11 +1403,14 @@ let currentIsLatestPeriod: boolean = true;
 let currentBrokerId: number | null = null;
 let lastLoadedAccounts: AccountBalanceRow[] | null = null;
 
+// previous/next move to another period; refresh (resync orders) and refreshBalances update from the brokers first
+type AccountsLoadOperation = 'previous' | 'next' | 'refresh' | 'refreshBalances';
+
 const fetchAccountsData = async (
   sortState: SortState,
   periodEnd?: string,
   rollupPeriod: RollupPeriod = 1,
-  operation?: 'previous' | 'next'
+  operation?: AccountsLoadOperation
 ): Promise<AccountsApiResponse> => {
   const params = new URLSearchParams();
   // Map client column key to server-side sort column where necessary
@@ -1471,64 +1433,6 @@ const fetchAccountsData = async (
     throw new Error(`Failed to fetch accounts: ${response.statusText}`);
   }
   
-  return response.json();
-};
-
-const fetchRefreshAccountsData = async (
-  sortState: SortState,
-  periodEnd?: string,
-  rollupPeriod: RollupPeriod = 1
-): Promise<AccountsApiResponse> => {
-  const params = new URLSearchParams();
-  // Map client column key to server-side sort column where necessary
-  const sortKeyForServer = sortState.key === 'BrokerName' ? 'Broker' : String(sortState.key);
-  params.set('sortKey', sortKeyForServer);
-  params.set('sortDirection', sortState.direction);
-  params.set('op', 'refresh');
-  if (periodEnd) {
-    params.set('periodEnd', periodEnd);
-  }
-  params.set('rollupPeriod', String(rollupPeriod));
-  if (currentBrokerId) params.set('brokerId', String(currentBrokerId));
-
-  const response = await fetch(`${REQUEST_ENDPOINT}?${params.toString()}`, {
-    method: 'GET',
-    headers: { Accept: 'application/json' }
-  });
-
-  if (!response.ok) {
-    throw new Error(`Failed to refresh accounts: ${response.statusText}`);
-  }
-
-  return response.json();
-};
-
-const fetchRefreshBalancesData = async (
-  sortState: SortState,
-  periodEnd?: string,
-  rollupPeriod: RollupPeriod = 1
-): Promise<AccountsApiResponse> => {
-  const params = new URLSearchParams();
-  // Map client column key to server-side sort column where necessary
-  const sortKeyForServer = sortState.key === 'BrokerName' ? 'Broker' : String(sortState.key);
-  params.set('sortKey', sortKeyForServer);
-  params.set('sortDirection', sortState.direction);
-  params.set('op', 'refreshBalances');
-  if (periodEnd) {
-    params.set('periodEnd', periodEnd);
-  }
-  params.set('rollupPeriod', String(rollupPeriod));
-  if (currentBrokerId) params.set('brokerId', String(currentBrokerId));
-
-  const response = await fetch(`${REQUEST_ENDPOINT}?${params.toString()}`, {
-    method: 'GET',
-    headers: { Accept: 'application/json' }
-  });
-
-  if (!response.ok) {
-    throw new Error(`Failed to refresh balances: ${response.statusText}`);
-  }
-
   return response.json();
 };
 
@@ -1666,8 +1570,8 @@ const updateDateDisplay = (
 
   // Format date range based on rollup period
   let dateText: string;
-  const endDate = new Date(periodEnd + 'T12:00:00');
-  const startDate = new Date(periodStart + 'T12:00:00');
+  // Noon UTC is the same calendar day in New York, whatever the browser's time zone
+  const endDate = new Date(periodEnd + 'T12:00:00Z');
   
   if (rollupPeriod === 1) { // Daily
     dateText = endDate.toLocaleDateString('en-US', {
@@ -1733,7 +1637,7 @@ const setLoadingState = (mountPoint: HTMLElement, message: string = 'Loading acc
 
 // Each load gets a number; a response is shown only if no newer load started meanwhile.
 let loadSequence = 0;
-const loadAccountsData = async (periodEnd?: string, rollupPeriod?: RollupPeriod, operation?: 'previous' | 'next') => {
+const loadAccountsData = async (periodEnd?: string, rollupPeriod?: RollupPeriod, operation?: AccountsLoadOperation) => {
   const sequence = ++loadSequence;
   const mountPoint = document.querySelector('[data-accounts-table-root]') as HTMLElement;
   if (!mountPoint) {
@@ -1741,7 +1645,8 @@ const loadAccountsData = async (periodEnd?: string, rollupPeriod?: RollupPeriod,
     return;
   }
   // Show a loading indicator only if the request takes longer than 250ms
-  let loadingTimer: number | null = window.setTimeout(() => setLoadingState(mountPoint), 250);
+  const loadingMessage = operation === 'refresh' ? 'Refreshing Orders...' : (operation === 'refreshBalances' ? 'Refreshing Balances...' : undefined);
+  let loadingTimer: number | null = window.setTimeout(() => setLoadingState(mountPoint, loadingMessage), 250);
 
   try {
     const effectiveRollup = (typeof rollupPeriod !== 'undefined' && rollupPeriod !== null) ? rollupPeriod : currentRollupPeriod;
@@ -1785,9 +1690,17 @@ const loadAccountsData = async (periodEnd?: string, rollupPeriod?: RollupPeriod,
     if (sequence !== loadSequence) { if (loadingTimer) clearTimeout(loadingTimer); return; }
     console.error('[accountsClient] Error loading accounts:', error);
     if (loadingTimer) { clearTimeout(loadingTimer); loadingTimer = null; }
+    if (operation === 'refresh' || operation === 'refreshBalances') {
+      // The refresh failed: show the accounts as they are, then the error above them
+      await loadAccountsData(periodEnd, rollupPeriod);
+      if (sequence + 1 !== loadSequence) return;
+      const title = operation === 'refresh' ? 'Failed to resync orders' : 'Failed to refresh balances';
+      (window as any).LumosErrorUtils.displayDismissibleError(mountPoint, error instanceof Error ? error.message : String(error), title);
+      return;
+    }
     mountPoint.innerHTML = `
       <div class="alert alert-danger">
-        <strong>Error loading accounts:</strong> ${error instanceof Error ? error.message : 'Unknown error'}
+        <strong>Error loading accounts:</strong> ${escapeHtml(error instanceof Error ? error.message : 'Unknown error')}
       </div>
     `;
   }

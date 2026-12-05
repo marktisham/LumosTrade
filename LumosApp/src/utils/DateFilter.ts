@@ -91,29 +91,33 @@ export class DateFilter {
         break;
       }
       case 'LAST_15_DAYS': {
+        // 15 calendar days including today
         startEt = new Date(todayDate);
-        startEt.setUTCDate(startEt.getUTCDate() - 15);
+        startEt.setUTCDate(startEt.getUTCDate() - (15 - 1));
         endEt = new Date(todayDate);
         endEt.setUTCDate(endEt.getUTCDate() + 1);
         break;
       }
       case 'LAST_30_DAYS': {
+        // 30 calendar days including today
         startEt = new Date(todayDate);
-        startEt.setUTCDate(startEt.getUTCDate() - 30);
+        startEt.setUTCDate(startEt.getUTCDate() - (30 - 1));
         endEt = new Date(todayDate);
         endEt.setUTCDate(endEt.getUTCDate() + 1);
         break;
       }
       case 'LAST_60_DAYS': {
+        // 60 calendar days including today
         startEt = new Date(todayDate);
-        startEt.setUTCDate(startEt.getUTCDate() - 60);
+        startEt.setUTCDate(startEt.getUTCDate() - (60 - 1));
         endEt = new Date(todayDate);
         endEt.setUTCDate(endEt.getUTCDate() + 1);
         break;
       }
       case 'LAST_90_DAYS': {
+        // 90 calendar days including today
         startEt = new Date(todayDate);
-        startEt.setUTCDate(startEt.getUTCDate() - 90);
+        startEt.setUTCDate(startEt.getUTCDate() - (90 - 1));
         endEt = new Date(todayDate);
         endEt.setUTCDate(endEt.getUTCDate() + 1);
         break;
@@ -125,8 +129,9 @@ export class DateFilter {
         break;
       }
       case 'LAST_365_DAYS': {
+        // 365 calendar days including today
         startEt = new Date(todayDate);
-        startEt.setUTCDate(startEt.getUTCDate() - 365);
+        startEt.setUTCDate(startEt.getUTCDate() - (365 - 1));
         endEt = new Date(todayDate);
         endEt.setUTCDate(endEt.getUTCDate() + 1);
         break;

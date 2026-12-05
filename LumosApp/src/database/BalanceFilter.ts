@@ -81,9 +81,9 @@ export class BalanceFilter {
       case 'NetGainPct':
         return `ab.NetGainPct ${direction}`;
       case 'DrawdownFromATH':
-        // Order by the drawdown shown (as of the latest day, see DataAccess.RefreshAccountATH)
-        // Note: this expression relies on the Accounts alias used in the AccountHistory query (a)
-        return `a.DrawdownFromATH ${direction}`;
+        // Order by the drawdown shown: the a_DrawdownFromATH column that
+        // AppDataAccess.GetMostRecentAccountHistory computes for the selected period
+        return `a_DrawdownFromATH ${direction}`;
       case 'TransferAmount':
         return `ab.TransferAmount ${direction}`;
       case 'OrdersExecuted':

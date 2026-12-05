@@ -51,6 +51,42 @@ async function cancelBrokerOrder(existingOrder: { AccountID: number; BrokerOrder
 /** Broker statuses of an order that is still live, at least in part. */
 const isLiveAtBroker = (status?: OrderStatus | null) => status === OrderStatus.OPEN || status === OrderStatus.INDIVIDUAL_FILLS;
 
+/** True if value has at most `places` decimal places (allowing for binary floating point noise). */
+const hasAtMostDecimals = (value: number, places: number): boolean => {
+  const scaled = value * Math.pow(10, places);
+  return Math.abs(scaled - Math.round(scaled)) < 1e-6;
+};
+
+/**
+ * Return an error message if price is not a valid limit price, otherwise null. Prices under $1 may have up to
+ * 4 decimal places; prices of $1 or more at most 2 (what brokers accept for stock orders).
+ */
+export function validateOrderPrice(price: unknown): string | null {
+  const value = typeof price === 'string' && price.trim() !== '' ? Number(price) : price;
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
+    return 'Valid Price is required';
+  }
+  if (!hasAtMostDecimals(value, 4)) {
+    return 'Price can have at most 4 decimal places';
+  }
+  if (value >= 1 && !hasAtMostDecimals(value, 2)) {
+    return 'Prices of $1 or more can have at most 2 decimal places';
+  }
+  return null;
+}
+
+/** Return an error message if quantity is not a positive whole number of shares, otherwise null. */
+export function validateOrderQuantity(quantity: unknown): string | null {
+  const value = typeof quantity === 'string' && quantity.trim() !== '' ? Number(quantity) : quantity;
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
+    return 'Valid Quantity is required';
+  }
+  if (!Number.isInteger(value)) {
+    return 'Quantity must be a whole number of shares';
+  }
+  return null;
+}
+
 export default async function placeOrdersRequest(req: Request, res: Response) {
   try {
     // Handle GET requests for listing all place orders
@@ -108,8 +144,10 @@ export default async function placeOrdersRequest(req: Request, res: Response) {
 
       if (actionParam === 'processOrders') {
         try {
-          await PlaceOrderHelper.ProcessOrders();
-          res.json({ success: true });
+          // ProcessOrders reports each order it couldn't place rather than throwing
+          const result = await PlaceOrderHelper.ProcessOrders();
+          const errors: string[] = result && Array.isArray(result.errors) ? result.errors : [];
+          res.json({ success: errors.length === 0, placed: result?.placed ?? 0, errors });
         } catch (err) {
           ErrorHelper.LogErrorForGCP(err, 'Failed to process orders');
           res.status(500).json({ error: 'Failed to process orders' });
@@ -143,12 +181,14 @@ export default async function placeOrdersRequest(req: Request, res: Response) {
         res.status(400).json({ error: 'Action is required' });
         return;
       }
-      if (price == null || isNaN(Number(price)) || Number(price) <= 0) {
-        res.status(400).json({ error: 'Valid Price is required' });
+      const priceError = validateOrderPrice(price);
+      if (priceError) {
+        res.status(400).json({ error: priceError });
         return;
       }
-      if (quantity == null || isNaN(Number(quantity)) || Number(quantity) <= 0) {
-        res.status(400).json({ error: 'Valid Quantity is required' });
+      const quantityError = validateOrderQuantity(quantity);
+      if (quantityError) {
+        res.status(400).json({ error: quantityError });
         return;
       }
 
@@ -224,12 +264,14 @@ export default async function placeOrdersRequest(req: Request, res: Response) {
       const orderId = Number(id);
       const { price, quantity } = req.body;
 
-      if (price == null || isNaN(Number(price)) || Number(price) <= 0) {
-        res.status(400).json({ error: 'Valid Price is required' });
+      const priceError = validateOrderPrice(price);
+      if (priceError) {
+        res.status(400).json({ error: priceError });
         return;
       }
-      if (quantity == null || isNaN(Number(quantity)) || Number(quantity) <= 0) {
-        res.status(400).json({ error: 'Valid Quantity is required' });
+      const quantityError = validateOrderQuantity(quantity);
+      if (quantityError) {
+        res.status(400).json({ error: quantityError });
         return;
       }
 
@@ -242,13 +284,19 @@ export default async function placeOrdersRequest(req: Request, res: Response) {
         return;
       }
 
+      // An executed order is done; changing it would place it again
+      if (existingOrder.Status === OrderStatus.EXECUTED) {
+        res.status(409).json({ error: 'This order has already executed, so it can no longer be changed.', code: 'EXECUTED' });
+        return;
+      }
+
       // An order that is live at the broker must be cancelled before it changes; otherwise the broker keeps the
       // old order while we show the new one, and the new one would be placed once the old one is gone.
       const cancelExisting = !!req.body && (req.body.cancelExisting === true || req.body.cancelExisting === 'true');
       let status = existingOrder.Status ?? null;
       if (existingOrder.BrokerOrderID && isLiveAtBroker(existingOrder.Status)) {
         if (!cancelExisting) {
-          res.status(409).json({ error: 'This order is open with the broker. Confirm cancelling it to save changes.' });
+          res.status(409).json({ error: 'This order is open with the broker. Confirm cancelling it to save changes.', code: 'CONFIRM_CANCEL' });
           return;
         }
         try {

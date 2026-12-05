@@ -75,10 +75,13 @@ export class AccountHistoryFilter {
         return `PeriodEnd ${direction}`;
       case 'Balance':
         return `Balance ${direction}`;
+      // The Gain columns show the period's gain, not the raw balance change: the change less transfers,
+      // and as a percentage of the balance at the start of the period (balance less the raw change).
+      // See getPeriodGain / getPeriodGainPct in accountHistoryClient.ts. Order by the same values.
       case 'BalanceChangeAmount':
-        return `BalanceChangeAmount ${direction}`;
+        return `${this.getPeriodGainSql()} ${direction}`;
       case 'BalanceChangePct':
-        return `BalanceChangePct ${direction}`;
+        return `${this.getPeriodGainPctSql()} ${direction}`;
       case 'InvestedAmount':
         return `InvestedAmount ${direction}`;
       case 'NetGain':
@@ -92,6 +95,36 @@ export class AccountHistoryFilter {
       default:
         return `PeriodEnd ${direction}`;
     }
+  }
+
+  /**
+   * SQL for the period's balance change, transfers and balance, as AppDataAccess.GetAccountHistory selects them.
+   * A single account reads the AccountHistory columns directly. All accounts combined is a grouped query whose
+   * select aliases share the column names, and MySQL resolves names inside an ORDER BY expression against the
+   * table columns first, so repeat its aggregates (over AccountHistory ah and the period grid g) instead.
+   */
+  private getPeriodSql(): { change: string; transfer: string; balance: string } {
+    if (this.accountId !== null && this.accountId !== undefined) {
+      return { change: 'BalanceChangeAmount', transfer: 'COALESCE(TransferAmount, 0)', balance: 'Balance' };
+    }
+    const current = 'ah.PeriodEnd = g.PeriodEnd';
+    return {
+      change: `SUM(CASE WHEN ${current} THEN ah.BalanceChangeAmount ELSE 0 END)`,
+      transfer: `COALESCE(SUM(CASE WHEN ${current} THEN ah.TransferAmount END), 0)`,
+      balance: 'SUM(ah.Balance)'
+    };
+  }
+
+  /** The period's gain: balance change less transfers (NULL when there is no balance change). */
+  private getPeriodGainSql(): string {
+    const { change, transfer } = this.getPeriodSql();
+    return `(${change} - ${transfer})`;
+  }
+
+  /** The period's gain over the balance at the start of the period; NULL when that balance is not positive. */
+  private getPeriodGainPctSql(): string {
+    const { change, transfer, balance } = this.getPeriodSql();
+    return `(CASE WHEN (${balance} - ${change}) > 0 THEN (${change} - ${transfer}) / (${balance} - ${change}) END)`;
   }
 
   /**

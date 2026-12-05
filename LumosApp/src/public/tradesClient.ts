@@ -26,6 +26,8 @@ type TradeRow = {
   AvgExitPrice?: number | null;
   AccountName?: string;
   BrokerName?: string;
+  // Number of trades merged into this row (Group by Symbol Groups); 1 otherwise
+  TradeCount?: number;
 };
 
 // Fallback helper for rendering row counts. Uses global helper if available.
@@ -78,20 +80,48 @@ const Highcharts = (window as any).Highcharts;
 
 // Chart state
 let tradesChart: any = null;
+// The Distribution view draws two pie charts instead of tradesChart
+let tradesPieCharts: any[] = [];
 type ChartType = 'gainVsCost' | 'netGain' | 'distribution';
 let currentChartType: ChartType = 'gainVsCost';
 const validChartTypes: ChartType[] = ['gainVsCost', 'netGain', 'distribution'];
 
-const renderNoChartData = (container: HTMLElement, message: string = 'No trades to display') => {
+const renderNoChartData = (container: HTMLElement, message: string = 'No trades to display', hint: string = 'Try adjusting your filters') => {
   container.innerHTML = `
     <div class="d-flex align-items-center justify-content-center" style="min-height: 320px;">
       <div class="text-center text-muted">
         <i class="fa-solid fa-chart-line fa-3x mb-3 opacity-25"></i>
-        <p class="fs-5 mb-1">${message}</p>
-        <p class="small">Try adjusting your filters</p>
+        <p class="fs-5 mb-1">${escapeHtml(message)}</p>
+        ${hint ? `<p class="small">${escapeHtml(hint)}</p>` : ''}
       </div>
     </div>
   `;
+};
+
+// Destroy every chart drawn by initializeOrUpdateChart so a redraw never leaks one
+const destroyTradesCharts = () => {
+  if (tradesChart) {
+    try { tradesChart.destroy(); } catch (err) { }
+    tradesChart = null;
+  }
+  tradesPieCharts.forEach(chart => {
+    try { chart.destroy(); } catch (err) { }
+  });
+  tradesPieCharts = [];
+};
+
+// Dispose the Bootstrap tooltips under root before its content is replaced, so an open
+// tooltip (shown on document.body) doesn't stay on screen after its element is gone
+const disposeTradesTooltips = (root: HTMLElement) => {
+  root.querySelectorAll('[data-bs-toggle="tooltip"]').forEach((el) => {
+    try {
+      const existing = (el as any).__bs_tooltip;
+      if (existing && typeof existing.dispose === 'function') existing.dispose();
+      (el as any).__bs_tooltip = null;
+    } catch (e) {
+      // ignore
+    }
+  });
 };
 
 const dateFormatter = new Intl.DateTimeFormat('en-US', {
@@ -100,29 +130,40 @@ const dateFormatter = new Intl.DateTimeFormat('en-US', {
   timeStyle: 'short'
 });
 
-// Helper functions
-const formatDuration = (ms: number): string => {
-  const seconds = ms / 1000;
-  const minutes = seconds / 60;
-  const hours = minutes / 60;
-  const days = hours / 24;
-  const weeks = days / 7;
+// Open/Close columns show market time, like the filters, chart and quotes
+const tradesEtDatePartFormatter = new Intl.DateTimeFormat(undefined, { timeZone: 'America/New_York', dateStyle: 'medium' });
+const tradesEtTimePartFormatter = new Intl.DateTimeFormat(undefined, { timeZone: 'America/New_York', timeStyle: 'short' });
 
-  if (seconds < 60) {
-    return `${Math.round(seconds)}s`;
-  } else if (minutes < 60) {
-    return `${Math.round(minutes)}m`;
-  } else if (hours < 24) {
-    const h = Math.floor(hours);
-    const m = Math.round((hours - h) * 60);
-    return m > 0 ? `${h}h ${m}m` : `${h}h`;
-  } else if (days < 30) {
-    return `${Math.round(days)}d`;
-  } else {
-    const w = Math.floor(weeks);
-    const d = Math.round((weeks - w) * 7);
-    return d > 0 ? `${w}w ${d}d` : `${w}w`;
+const formatTradeDateTime = (value: string | null): string => {
+  if (!value) return '—';
+  const date = new Date(value);
+  if (isNaN(date.getTime())) return '—';
+  return `${tradesEtDatePartFormatter.format(date)}\n${tradesEtTimePartFormatter.format(date)}`;
+};
+
+// Helper functions
+// Round to whole units before splitting, so a value never shows as "1h 60m" or "4w 7d"
+const formatDuration = (ms: number): string => {
+  const totalSeconds = Math.round(ms / 1000);
+  if (totalSeconds < 60) {
+    return `${totalSeconds}s`;
   }
+  const totalMinutes = Math.round(ms / 60000);
+  if (totalMinutes < 60) {
+    return `${totalMinutes}m`;
+  }
+  if (totalMinutes < 24 * 60) {
+    const h = Math.floor(totalMinutes / 60);
+    const m = totalMinutes % 60;
+    return m > 0 ? `${h}h ${m}m` : `${h}h`;
+  }
+  const totalDays = Math.round(ms / 86400000);
+  if (totalDays < 30) {
+    return `${totalDays}d`;
+  }
+  const w = Math.floor(totalDays / 7);
+  const d = totalDays % 7;
+  return d > 0 ? `${w}w ${d}d` : `${w}w`;
 };
 
 // Format numbers so they're rounded to 2 decimals but omit decimals when the
@@ -245,7 +286,7 @@ const buildAccountFilterOptions = (): DropdownOption[] => {
       options.push({
         value: `broker:${broker.BrokerID}`,
         label: `All ${groupName}`,
-        labelHtml: `<em>All ${groupName}</em>`,
+        labelHtml: `<em>All ${escapeHtml(groupName)}</em>`,
         group: groupName
       });
     }
@@ -264,7 +305,7 @@ const buildAccountFilterOptions = (): DropdownOption[] => {
       options.push({
         value: `broker:${brokerId}`,
         label: `All ${groupName}`,
-        labelHtml: `<em>All ${groupName}</em>`,
+        labelHtml: `<em>All ${escapeHtml(groupName)}</em>`,
         group: groupName
       });
     }
@@ -338,27 +379,13 @@ const columns: ColumnConfig[] = [
     key: 'OpenDate',
     label: 'Open',
     dataType: 'date',
-    formatter: (row) => {
-      if (!row.OpenDate) return '—';
-      const date = new Date(row.OpenDate);
-      if (isNaN(date.getTime())) return '—';
-      const datePart = date.toLocaleDateString(undefined, { dateStyle: 'medium' });
-      const timePart = date.toLocaleTimeString(undefined, { timeStyle: 'short' });
-      return `${datePart}\n${timePart}`;
-    }
+    formatter: (row) => formatTradeDateTime(row.OpenDate)
   },
   {
     key: 'CloseDate',
     label: 'Close',
     dataType: 'date',
-    formatter: (row) => {
-      if (!row.CloseDate) return '—';
-      const date = new Date(row.CloseDate);
-      if (isNaN(date.getTime())) return '—';
-      const datePart = date.toLocaleDateString(undefined, { dateStyle: 'medium' });
-      const timePart = date.toLocaleTimeString(undefined, { timeStyle: 'short' });
-      return `${datePart}\n${timePart}`;
-    }
+    formatter: (row) => formatTradeDateTime(row.CloseDate)
   },
   {
     key: 'DurationMS',
@@ -385,11 +412,13 @@ const initializeOrUpdateChart = (trades: TradeRow[], groupBy: 'symbol' | 'symbol
     return;
   }
 
+  // Start every (re)draw from an empty container with no live charts
+  destroyTradesCharts();
+  container.innerHTML = '';
+  container.style.display = '';
+  container.style.gap = '';
+
   if (trades.length === 0) {
-    if (tradesChart) {
-      try { tradesChart.destroy(); } catch (err) { }
-      tradesChart = null;
-    }
     renderNoChartData(container);
     return;
   }
@@ -438,10 +467,6 @@ const initializeOrUpdateChart = (trades: TradeRow[], groupBy: 'symbol' | 'symbol
 
     const hasSeriesData = series.some(s => Array.isArray(s.data) && s.data.length > 0);
     if (!hasSeriesData) {
-      if (tradesChart) {
-        try { tradesChart.destroy(); } catch (err) { }
-        tradesChart = null;
-      }
       renderNoChartData(container);
       return;
     }
@@ -508,9 +533,9 @@ const totalGainFormatted = formatCurrency(totalGain);
           
           const costFormatted = formatCurrency(cost);
           
-          let html = '<tr><th colspan="2"><strong>' + symbol + '</strong></th></tr>';
+          let html = '<tr><th colspan="2"><strong>' + escapeHtml(symbol) + '</strong></th></tr>';
           if (accountName) {
-            html += '<tr><th>Account:</th><td>' + accountName + '</td></tr>';
+            html += '<tr><th>Account:</th><td>' + escapeHtml(accountName) + '</td></tr>';
           }
           html += '<tr><th>Date:</th><td>' + date + '</td></tr>' +
                  '<tr><th>Gain:</th><td style="text-align: right">' + totalGainFormatted + '</td></tr>' +
@@ -553,9 +578,6 @@ const totalGainFormatted = formatCurrency(totalGain);
       }
     };
 
-    if (tradesChart) {
-      try { tradesChart.destroy(); } catch (err) { }
-    }
     tradesChart = Highcharts.chart(container, chartOptions);
   } else if (currentChartType === 'netGain') {
     const realizedPosData: any[] = [];
@@ -626,38 +648,41 @@ const totalGainFormatted = formatCurrency(totalGain);
     const hasUnrealizedNeg = unrealizedNegData.some(point => point.y !== null && point.y !== undefined);
     const hasTotal = totalData.some(point => point.y !== null && point.y !== undefined);
 
-    if (hasRealizedPos) {
+    // Each kind of gain has one main series (in the legend) and a linked series for its losses,
+    // linked by id so the legend toggles both. The main series is added even when it has no
+    // gains, so the losses still have a legend item.
+    if (hasRealizedPos || hasRealizedNeg) {
       series.push({
+        id: 'realizedGain',
         name: 'Realized Gain',
         data: realizedPosData,
         color: gainColors.realized.positive
       });
+      if (hasRealizedNeg) {
+        series.push({
+          name: 'Realized Gain',
+          data: realizedNegData,
+          linkedTo: 'realizedGain',
+          showInLegend: false
+        });
+      }
     }
 
-    if (hasUnrealizedPos) {
+    if (hasUnrealizedPos || hasUnrealizedNeg) {
       series.push({
+        id: 'unrealizedGain',
         name: 'Unrealized Gain',
         data: unrealizedPosData,
         color: gainColors.unrealized
       });
-    }
-
-    if (hasRealizedNeg) {
-      series.push({
-        name: 'Realized Gain',
-        data: realizedNegData,
-        linkedTo: ':previous',
-        showInLegend: false
-      });
-    }
-
-    if (hasUnrealizedNeg) {
-      series.push({
-        name: 'Unrealized Gain',
-        data: unrealizedNegData,
-        linkedTo: ':previous',
-        showInLegend: false
-      });
+      if (hasUnrealizedNeg) {
+        series.push({
+          name: 'Unrealized Gain',
+          data: unrealizedNegData,
+          linkedTo: 'unrealizedGain',
+          showInLegend: false
+        });
+      }
     }
 
     if (hasTotal) {
@@ -669,10 +694,6 @@ const totalGainFormatted = formatCurrency(totalGain);
     }
 
     if (series.length === 0 || categories.length === 0) {
-      if (tradesChart) {
-        try { tradesChart.destroy(); } catch (err) { }
-        tradesChart = null;
-      }
       renderNoChartData(container);
       return;
     }
@@ -739,13 +760,13 @@ const totalGainFormatted = formatCurrency(totalGain);
               : null;
 
           let html = '<table>' +
-            '<tr><th colspan="2"><strong>' + symbol + '</strong></th></tr>';
+            '<tr><th colspan="2"><strong>' + escapeHtml(symbol) + '</strong></th></tr>';
           if (accountName) {
-            html += '<tr><th>Account:</th><td>' + accountName + '</td></tr>';
+            html += '<tr><th>Account:</th><td>' + escapeHtml(accountName) + '</td></tr>';
           }
           const isTotalOnly = seriesName === 'Total Gain' && (realizedVal === null && unrealizedVal === null);
           if (!isTotalOnly && seriesName) {
-            html += '<tr><th>' + seriesName + ':</th><td style="text-align: right">' + formatCurrency(this.y) + '</td></tr>';
+            html += '<tr><th>' + escapeHtml(seriesName) + ':</th><td style="text-align: right">' + formatCurrency(this.y) + '</td></tr>';
           }
           if (computedTotal !== null) {
             const totalLabel = isTotalOnly ? 'Total Gain' : 'Total';
@@ -777,9 +798,6 @@ const totalGainFormatted = formatCurrency(totalGain);
       }
     };
 
-    if (tradesChart) {
-      try { tradesChart.destroy(); } catch (err) { }
-    }
     tradesChart = Highcharts.chart(container, chartOptions);
   } else if (currentChartType === 'distribution') {
     // Group trades by symbol or symbol group
@@ -818,16 +836,12 @@ const totalGainFormatted = formatCurrency(totalGain);
     });
 
     if (costData.length === 0 && valueData.length === 0) {
-      if (tradesChart) {
-        try { tradesChart.destroy(); } catch (err) { }
-        tradesChart = null;
-      }
-      renderNoChartData(container);
+      // Closed trades have no current cost or value, so there is nothing to split up
+      renderNoChartData(container, 'No open positions to chart', 'Distribution shows the current cost and value of open trades');
       return;
     }
 
     // Create a container with two pie charts side by side
-    container.innerHTML = '';
     container.style.display = 'flex';
     container.style.gap = '1rem';
 
@@ -911,26 +925,22 @@ const totalGainFormatted = formatCurrency(totalGain);
       }]
     };
 
-    if (tradesChart) {
-      try { tradesChart.destroy(); } catch (err) { }
-    }
-    
     if (costData.length > 0) {
-      Highcharts.chart(costChartContainer, costChartOptions);
+      tradesPieCharts.push(Highcharts.chart(costChartContainer, costChartOptions));
     } else {
-      renderNoChartData(costChartContainer);
+      renderNoChartData(costChartContainer, 'No open cost to chart', '');
     }
 
     if (valueData.length > 0) {
-      Highcharts.chart(valueChartContainer, valueChartOptions);
+      tradesPieCharts.push(Highcharts.chart(valueChartContainer, valueChartOptions));
     } else {
-      renderNoChartData(valueChartContainer);
+      renderNoChartData(valueChartContainer, 'No open value to chart', '');
     }
   }
 };
 
 
-const renderStatsSection = (container: HTMLElement, trades: TradeRow[], asOf: string, closedState: ClosedState) => {
+const renderStatsSection = (container: HTMLElement, trades: TradeRow[], asOf: string, closedState: ClosedState, groupBy: 'symbol' | 'symbolGroup') => {
   const statsWrapper = document.createElement('div');
   statsWrapper.className = 'mb-4';
   
@@ -939,15 +949,24 @@ const renderStatsSection = (container: HTMLElement, trades: TradeRow[], asOf: st
   }
   
   // Calculate stats
-  const totalTrades = trades.length;
+  // In Group by Symbol Groups mode a row can merge several trades; TradeCount says how many.
+  const tradeCountOf = (t: TradeRow): number => {
+    const n = Number(t.TradeCount);
+    return Number.isFinite(n) && n > 0 ? n : 1;
+  };
+  const isGrouped = groupBy === 'symbolGroup';
+  const totalTrades = trades.reduce((sum, t) => sum + tradeCountOf(t), 0);
   // Win rate only counts closed trades; an open trade's outcome isn't known yet.
+  // A merged row only has the outcome of its combined gain, so in group mode the win rate is
+  // over positions (rows), not trades.
   const closedTrades = trades.filter(t => t.Closed);
   const winningTrades = closedTrades.filter(t => t.WinningTrade === true).length;
   const losingTrades = closedTrades.filter(t => t.WinningTrade === false).length;
   const knownOutcomes = winningTrades + losingTrades;
   const winningPercent = knownOutcomes > 0 ? (winningTrades / knownOutcomes * 100).toFixed(1) : '—';
   
-  const longTrades = trades.filter(t => t.LongTrade).length;
+  // Rows are grouped by direction too, so every trade in a row has the row's direction
+  const longTrades = trades.filter(t => t.LongTrade).reduce((sum, t) => sum + tradeCountOf(t), 0);
   const shortTrades = totalTrades - longTrades;
   const longPercent = (longTrades / totalTrades * 100).toFixed(1);
   
@@ -957,11 +976,12 @@ const renderStatsSection = (container: HTMLElement, trades: TradeRow[], asOf: st
     .map(d => Number(d))
     .filter(n => !isNaN(n));
   const avgDurationMS = durationValues.length > 0 ? durationValues.reduce((s, v) => s + v, 0) / durationValues.length : null;
-  const gainValues = trades
-    .map(t => t.TotalGain)
-    .filter((p): p is number => p !== null && p !== undefined);
+  const gainRows = trades.filter(t => t.TotalGain !== null && t.TotalGain !== undefined);
+  const gainValues = gainRows.map(t => t.TotalGain as number);
   const totalGain = gainValues.reduce((s, v) => s + v, 0);
-  const avgGain = gainValues.length > 0 ? totalGain / gainValues.length : null;
+  // Average per trade, so a merged row counts once per trade it holds
+  const gainTradeCount = gainRows.reduce((sum, t) => sum + tradeCountOf(t), 0);
+  const avgGain = gainTradeCount > 0 ? totalGain / gainTradeCount : null;
   const totalTotalFees = trades.reduce((sum, t) => sum + t.TotalFees, 0);
   
   // Calculate cost and value stats - treat null/undefined/NaN as 0 for totals
@@ -1026,9 +1046,11 @@ const renderStatsSection = (container: HTMLElement, trades: TradeRow[], asOf: st
       <div class="card border-0 shadow-sm h-100 stats-card">
         <div class="card-body text-center">
           <div class="stats-icon mb-2">${knownOutcomes > 0 && parseFloat(winningPercent) >= 50 ? '🎯' : '⚠️'}</div>
-          <h6 class="card-subtitle mb-2 text-muted text-uppercase small">Win Rate</h6>
+          <h6 class="card-subtitle mb-2 text-muted text-uppercase small">${isGrouped ? 'Position Win Rate' : 'Win Rate'}</h6>
           <h3 class="card-title mb-1 fw-bold">${winningPercent === '—' ? '—' : winningPercent + '%'}</h3>
-          <div class="small text-muted">${winningTrades} winners / ${losingTrades} losers</div>
+          <div class="small text-muted">${isGrouped
+            ? `${winningTrades} winning / ${losingTrades} losing closed positions`
+            : `${winningTrades} winners / ${losingTrades} losers`}</div>
         </div>
       </div>
     </div>
@@ -1040,6 +1062,7 @@ const renderStatsSection = (container: HTMLElement, trades: TradeRow[], asOf: st
           <h3 class="card-title mb-1 fw-bold">${totalTrades}</h3>
           <div class="small text-muted">${longTrades} Long / ${shortTrades} Short</div>
           <div class="small text-muted">${longPercent}% Long</div>
+          ${isGrouped ? `<div class="small text-muted">In ${trades.length} ${trades.length === 1 ? 'position' : 'positions'}</div>` : ''}
         </div>
       </div>
     </div>
@@ -1352,7 +1375,7 @@ const renderTradesTable = (
   const wrapper = document.createElement('div');
   
   // Render stats section
-  renderStatsSection(wrapper, trades, asOf, closedState);
+  renderStatsSection(wrapper, trades, asOf, closedState, groupBy);
   
   // Add chart wrapper (relative)
   const chartWrapper = document.createElement('div');
@@ -1570,32 +1593,52 @@ const renderTradesTable = (
     if (column.key === 'Symbol') {
       const options: DropdownOption[] = [];
 
-      // Add Symbol Groups
+      // In Group by Symbol Groups mode a rollup group's rows show the group name in place of a
+      // symbol. Those names are offered as the group's option, never as a symbol.
+      const groupNamesInResults = new Set<string>();
       const distinctSymbolSet = new Set(distinctSymbols);
+      if (groupBy === 'symbolGroup' && lumosSymbolGroups) {
+        lumosSymbolGroups.forEach(sg => {
+          if (sg.ID !== null && distinctSymbolSet.has(sg.Name)) groupNamesInResults.add(sg.Name);
+        });
+      }
+
+      // Add Symbol Groups
       if (lumosSymbolGroups) {
         lumosSymbolGroups.forEach(sg => {
-          if (sg.Symbols) {
-            const groupSymbols = sg.Symbols.split(',').map(s => s.trim());
-            // Check if any symbol in the group is in the distinct symbols list
-            if (groupSymbols.some(s => distinctSymbolSet.has(s))) {
-               options.push({
-                 value: `group:${sg.ID}`,
-                 label: sg.Name,
-                 group: 'Symbol Groups'
-               });
-            }
+          if (sg.ID === null) return;
+          const groupSymbols = sg.Symbols ? sg.Symbols.split(',').map(s => s.trim()) : [];
+          // Show the group if its name or any of its symbols is in the results
+          if (groupNamesInResults.has(sg.Name) || groupSymbols.some(s => distinctSymbolSet.has(s))) {
+            options.push({
+              value: `group:${sg.ID}`,
+              label: sg.Name,
+              group: 'Symbol Groups'
+            });
           }
         });
       }
 
       // Add individual symbols
       distinctSymbols.forEach(sym => {
+        if (groupNamesInResults.has(sym)) return;
         options.push({
           value: sym,
           label: sym,
           group: 'Symbols'
         });
       });
+
+      // Always offer the selected value, so the dropdown shows it rather than "All"
+      if (symbol !== null && !options.some(o => o.value === symbol)) {
+        if (symbol.startsWith('group:')) {
+          const groupId = parseInt(symbol.substring(6), 10);
+          const sg = lumosSymbolGroups?.find(g => g.ID === groupId);
+          options.push({ value: symbol, label: sg ? sg.Name : `Group ${groupId}`, group: 'Symbol Groups' });
+        } else {
+          options.push({ value: symbol, label: symbol, group: 'Symbols' });
+        }
+      }
 
       const dropdown = createSearchableDropdown(
         options,
@@ -1612,6 +1655,21 @@ const renderTradesTable = (
         ? accountId.toString()
         : (brokerId !== null ? `broker:${brokerId}` : null);
       const options = buildAccountFilterOptions();
+      // Always offer the selected value (e.g. a broker with one account, which has no
+      // "All <broker>" option), so the dropdown shows it rather than "All"
+      if (selectedValue !== null && !options.some(o => o.value === selectedValue)) {
+        if (accountId !== null) {
+          options.push({ value: selectedValue, label: accountMap.get(accountId) ?? `Account ${accountId}` });
+        } else if (brokerId !== null) {
+          const brokerName = brokerMap.get(brokerId) ?? `Broker ${brokerId}`;
+          options.unshift({
+            value: selectedValue,
+            label: `All ${brokerName}`,
+            labelHtml: `<em>All ${escapeHtml(brokerName)}</em>`,
+            group: options.some(o => o.group) ? brokerName : undefined
+          });
+        }
+      }
       const dropdown = createSearchableDropdown(
         options,
         selectedValue,
@@ -1682,6 +1740,11 @@ const renderTradesTable = (
     filterRow.appendChild(filterCell);
   });
 
+  // The table scrolls in its own box (below); position the filter menus against the window so
+  // that box doesn't clip them when the table is short
+  filterRow.querySelectorAll('[data-bs-toggle="dropdown"]').forEach((toggle) => {
+    toggle.setAttribute('data-bs-popper-config', '{"strategy":"fixed"}');
+  });
   thead.appendChild(filterRow);
 
   const tbody = document.createElement('tbody');
@@ -2120,9 +2183,18 @@ const renderTradesTable = (
 
   table.appendChild(thead);
   table.appendChild(tbody);
-  wrapper.appendChild(table);
+  // The table scrolls in its own box (both ways), so the sticky header sticks to the top of
+  // that box. A horizontal-only scroll box would also capture vertical sticking, so the
+  // header would never stick.
+  const tableScroll = document.createElement('div');
+  tableScroll.className = 'table-responsive';
+  tableScroll.style.maxHeight = '80vh';
+  tableScroll.style.overflowY = 'auto';
+  tableScroll.appendChild(table);
+  wrapper.appendChild(tableScroll);
   ensureRenderRowCount(wrapper, trades.length);
 
+  disposeTradesTooltips(mountPoint);
   mountPoint.innerHTML = '';
   mountPoint.appendChild(wrapper);
 
@@ -2132,14 +2204,6 @@ const renderTradesTable = (
     if (!bs || !bs.Tooltip) return;
     const tooltipEls = wrapper.querySelectorAll('[data-bs-toggle="tooltip"]');
     tooltipEls.forEach((el) => {
-      try {
-        const existing = (el as any).__bs_tooltip;
-        if (existing && typeof existing.dispose === 'function') {
-          existing.dispose();
-        }
-      } catch (e) {
-        // ignore
-      }
       try {
         (el as any).__bs_tooltip = new bs.Tooltip(el, {
           html: true,
@@ -2158,6 +2222,8 @@ const renderTradesTable = (
 };
 
 const renderError = (mountPoint: HTMLElement, message: string) => {
+  disposeTradesTooltips(mountPoint);
+  destroyTradesCharts();
   mountPoint.innerHTML = '';
   const alert = document.createElement('div');
   alert.className = 'alert alert-warning mb-0';
@@ -2273,10 +2339,12 @@ const fetchTradesData = async (
 };
 
 const setLoadingState = (mountPoint: HTMLElement, message: string = 'Loading Trades...') => {
+  disposeTradesTooltips(mountPoint);
+  destroyTradesCharts();
   mountPoint.innerHTML = `
     <div class="text-center py-5">
       <div class="spinner-border spinner-border-sm text-secondary me-2" role="status"></div>
-      <span class="fs-5 text-muted align-middle">${message}</span>
+      <span class="fs-5 text-muted align-middle">${escapeHtml(message)}</span>
     </div>
   `;
 };
@@ -2313,6 +2381,8 @@ const initializeTradesTable = (mountPoint: HTMLElement) => {
       tradeId = parsedTradeId;
       // When navigating from Trade History, show both Open and Closed trades
       closedState = 'all';
+      // and don't limit by close date, so a trade closed long ago is still found
+      dateRange = 'ALL';
     }
   }
 
@@ -2352,6 +2422,8 @@ const initializeTradesTable = (mountPoint: HTMLElement) => {
     tradeId: number | null;
     dateRange: string;
     distinctSymbols: string[];
+    // The filters (other than symbol) that distinctSymbols was collected under
+    symbolListContext: string;
     closedState: ClosedState;
     brokerId: number | null;
     groupBy: 'symbol' | 'symbolGroup';
@@ -2368,6 +2440,7 @@ const initializeTradesTable = (mountPoint: HTMLElement) => {
     dateRange,
     closedState,
     distinctSymbols: [],
+    symbolListContext: '',
     brokerId,
     groupBy,
     // Track the current chart type in state so the BookmarkBar can persist it
@@ -2589,7 +2662,16 @@ const initializeTradesTable = (mountPoint: HTMLElement) => {
       state.trades = data.trades;
       state.asOf = data.asOf;
       
-      const symbolSet = new Set<string>();
+      // The Symbol filter's options come from the results. While a symbol filter is applied the
+      // results only hold that symbol, so keep the earlier options and add to them instead, but only
+      // while the other filters that decide which symbols exist are unchanged. (In group mode the list
+      // holds group names, so a change of grouping starts a new list too.) The date range is left out:
+      // symbols seen under another range are still valid choices.
+      const symbolListContext = JSON.stringify([state.accountId, state.brokerId, state.groupBy, state.closedState,
+        state.longTradeFilter, state.winningTradeFilter, state.tradeId]);
+      const keepSymbols = state.symbol !== null && symbolListContext === state.symbolListContext;
+      state.symbolListContext = symbolListContext;
+      const symbolSet = new Set<string>(keepSymbols ? state.distinctSymbols : []);
       data.trades.forEach(trade => {
         if (trade.Symbol) {
           symbolSet.add(trade.Symbol);

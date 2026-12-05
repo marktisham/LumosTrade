@@ -1,5 +1,6 @@
  import { Request, Response } from 'express';
 import { GoogleAuth } from 'google-auth-library';
+import { DateUtils } from 'lumostrade';
 // import fetch from 'node-fetch'; // rely on global fetch in Node 18+
 
 const LUMOS_USER = 'LumosUser';
@@ -103,9 +104,8 @@ export default async function conjure(req: Request, res: Response): Promise<void
 }
 
 async function runAgent(agentConfig: LumosAgentConfig, sessionId: string, message: string, res: Response, authHeaders: Record<string,string>): Promise<void> {
-  // Inject current date context into the message
-  const today = new Date();
-  const todayStr = today.toISOString().split('T')[0]; // YYYY-MM-DD format
+  // Inject current date context into the message (Eastern date, matching the rest of the app)
+  const todayStr = DateUtils.GetEasternToday(); // YYYY-MM-DD format
   const dateContext = `[Current Date: ${todayStr}] `;
   const enhancedMessage = dateContext + message;
   

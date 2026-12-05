@@ -20,6 +20,7 @@ type AccountHistoryBalanceRow = {
   TransferAmount: number | null;
   OrdersExecuted: number | null;
   PeriodEnd: string | null;
+  PeriodStart?: string | null;
   Comment?: string | null;
 };
 
@@ -347,8 +348,12 @@ const COLUMNS: ColumnConfig[] = [
       const dateOnly = typeof row.PeriodEnd === 'string' && row.PeriodEnd.length >= 10 
         ? row.PeriodEnd.substring(0, 10) 
         : row.PeriodEnd;
+      // A weekly or monthly row counts the orders of the whole period, so link to all of its days
+      const dateParams = currentRollupPeriod !== 'daily' && row.PeriodStart
+        ? `executedDate=${encodeURIComponent(row.PeriodStart)}&executedDateEnd=${encodeURIComponent(dateOnly)}`
+        : `executedDate=${encodeURIComponent(dateOnly)}`;
       const accountParam = row.AccountID !== null ? `&accountId=${row.AccountID}` : '';
-      return `<a href="/orders?executedDate=${encodeURIComponent(dateOnly)}${accountParam}" class="text-decoration-none" style="color: inherit; cursor: pointer; text-decoration: none;">${row.OrdersExecuted}</a>`;
+      return `<a href="/orders?${dateParams}${accountParam}" class="text-decoration-none" style="color: inherit; cursor: pointer; text-decoration: none;">${row.OrdersExecuted}</a>`;
     }
   },
   {
@@ -364,10 +369,19 @@ const COLUMNS: ColumnConfig[] = [
     label: 'Comments',
     dataType: 'string',
     sortable: false,
-    formatter: (row) => (row.Comment === null || row.Comment === undefined ? '—' : String(row.Comment))
+    formatter: (row) => (row.Comment === null || row.Comment === undefined ? '—' : escapeHtml(row.Comment))
   },
   
 ];
+
+// On wide screens the date range and chart type controls sit over the chart's top right corner (accountHistory.ejs);
+// narrower screens move them above the chart (styles.css). Narrow the chart title to leave room for them,
+// so a long title wraps instead of running underneath.
+const getChartTitleWidthAdjust = (): number => {
+  const controls = document.querySelector('.account-history-controls') as HTMLElement | null;
+  if (!controls || window.getComputedStyle(controls).position !== 'absolute') return -44; // Highcharts' default
+  return -(controls.offsetWidth + 16);
+};
 
 // Initialize or update the chart
 const initializeOrUpdateChart = (history: AccountHistoryBalanceRow[], appliedStartDate?: string | null, appliedEndDate?: string | null) => {
@@ -454,6 +468,7 @@ const initializeOrUpdateChart = (history: AccountHistoryBalanceRow[], appliedSta
       title: {
         text: titleText,
         align: 'left',
+        widthAdjust: getChartTitleWidthAdjust(),
         style: {
           fontSize: '1.25rem',
           fontWeight: '600',
@@ -575,7 +590,7 @@ const initializeOrUpdateChart = (history: AccountHistoryBalanceRow[], appliedSta
       // Update existing line chart
       accountHistoryChart.series[0].setData(investedData, false);
       accountHistoryChart.series[1].setData(balanceData, false);
-      accountHistoryChart.setTitle({ text: titleText });
+      accountHistoryChart.setTitle({ text: titleText, widthAdjust: getChartTitleWidthAdjust() });
       // Update xAxis plotLines to reflect current account filter
       accountHistoryChart.xAxis[0].update({
         plotLines: getMilestonePlotLines(currentAccountId, appliedStartDate || null, appliedEndDate || null)
@@ -668,6 +683,7 @@ const initializeOrUpdateChart = (history: AccountHistoryBalanceRow[], appliedSta
       title: {
         text: titleText,
         align: 'left',
+        widthAdjust: getChartTitleWidthAdjust(),
         style: {
           fontSize: '1.25rem',
           fontWeight: '600',
@@ -896,13 +912,10 @@ const renderAccountHistoryTable = (
   }
 
   // Determine which columns to render. Show Comments only when a single account is selected and rollup is daily.
-  // Show Orders Placed only when rollup is daily (weekly/monthly rollups return NULL for this field).
+  // (Weekly and monthly rollups sum the period's orders, see AccountRollupCalculator, so Orders Placed always shows.)
   const columnsToRender = COLUMNS.filter(col => {
     if (col.key === 'Comment') {
       return accountId !== null && accountId !== undefined && rollupPeriod === 'daily';
-    }
-    if (col.key === 'OrdersExecuted') {
-      return rollupPeriod === 'daily';
     }
     return true;
   });
@@ -1003,17 +1016,8 @@ const renderAccountHistoryTable = (
         td.title = row.TransferDescription;
         td.style.cursor = 'help';
       } else {
-        // Insert formatted content (may contain HTML)
-        const hasHtml = /<\/?[a-z][\s\S]*>/i.test(String(raw));
-        if (hasHtml) {
-          td.innerHTML = cellContent !== null ? cellContent : String(raw);
-        } else {
-          if (cellContent !== null) {
-            td.innerHTML = cellContent;
-          } else {
-            td.textContent = String(raw);
-          }
-        }
+        // Insert formatted content: formatters return HTML with their values escaped
+        td.innerHTML = cellContent !== null ? cellContent : String(raw);
       }
 
       tr.appendChild(td);
@@ -1232,7 +1236,7 @@ const loadAccountHistoryData = async (accountId: number | null) => {
     }
     mountPoint.innerHTML = `
       <div class="alert alert-danger">
-        <strong>Error loading account history:</strong> ${error instanceof Error ? error.message : 'Unknown error'}
+        <strong>Error loading account history:</strong> ${escapeHtml(error instanceof Error ? error.message : 'Unknown error')}
       </div>
     `;
   }
@@ -1286,11 +1290,13 @@ const initDateRangeDropdown = () => {
     if (!isNaN(parsed)) currentBrokerId = parsed;
   }
   // Check if a rollupPeriod was passed in the query string
+  // Accepts 'daily' | 'weekly' | 'monthly', or the numeric 1 | 2 | 3 used by the Accounts page and older links
   const rollupPeriodParam = urlParams.get('rollupPeriod');
   if (rollupPeriodParam && rollupPeriodParam !== '' && rollupPeriodParam !== 'null') {
-    const validPeriods: RollupPeriod[] = ['daily', 'weekly', 'monthly'];
-    if (validPeriods.includes(rollupPeriodParam as RollupPeriod)) {
-      currentRollupPeriod = rollupPeriodParam as RollupPeriod;
+    const rollupByParam: Record<string, RollupPeriod> = { daily: 'daily', weekly: 'weekly', monthly: 'monthly', '1': 'daily', '2': 'weekly', '3': 'monthly' };
+    const parsedRollup = rollupByParam[rollupPeriodParam.toLowerCase()];
+    if (parsedRollup) {
+      currentRollupPeriod = parsedRollup;
     }
   }
 
@@ -1303,11 +1309,12 @@ const initDateRangeDropdown = () => {
     currentAccountId = null;
     currentBrokerId = null;
 
-    // Update UI controls
-    const accountSelect = document.getElementById('account-history-account-select') as HTMLSelectElement | null;
-    if (accountSelect) accountSelect.value = '';
+    // Update UI controls (show every broker's accounts again before selecting All Accounts)
     const brokerSelect = document.getElementById('account-history-broker-select') as HTMLSelectElement | null;
     if (brokerSelect) brokerSelect.value = '';
+    filterAccountsByBroker(null);
+    const accountSelect = document.getElementById('account-history-account-select') as HTMLSelectElement | null;
+    if (accountSelect) accountSelect.value = '';
     if (dateRangeDropdown) {
       dateRangeDropdown.setAccountId(null);
       dateRangeDropdown.setValue(currentDateRange);
@@ -1335,17 +1342,19 @@ const initDateRangeDropdown = () => {
       } else {
         currentRollupPeriod = savedRp || currentRollupPeriod;
       }
-      currentAccountId = typeof savedState.accountId !== 'undefined' ? savedState.accountId : currentAccountId;
+      const savedAccountId: number | null = typeof savedState.accountId !== 'undefined' ? savedState.accountId : currentAccountId;
       currentBrokerId = typeof savedState.brokerId !== 'undefined' ? savedState.brokerId : currentBrokerId;
       
-      // Update UI controls to match state
+      // Update UI controls to match state: filter the account list to the saved broker first, then select the saved
+      // account (filtering checks the old selection and may clear currentAccountId, so restore it afterwards)
+      const brokerSelect = document.getElementById('account-history-broker-select') as HTMLSelectElement;
+      if (brokerSelect) brokerSelect.value = currentBrokerId !== null ? String(currentBrokerId) : '';
+      filterAccountsByBroker(currentBrokerId);
+      currentAccountId = savedAccountId;
       const accountSelect = document.getElementById('account-history-account-select') as HTMLSelectElement;
       if (accountSelect) accountSelect.value = currentAccountId !== null ? currentAccountId.toString() : '';
       
       updateRollupButtonsUI(currentRollupPeriod);
-      
-      const brokerSelect = document.getElementById('account-history-broker-select') as HTMLSelectElement;
-      if (brokerSelect) brokerSelect.value = currentBrokerId !== null ? String(currentBrokerId) : '';
 
       const chartTypeSelect = document.getElementById('account-history-chart-type-select') as HTMLSelectElement;
       if (chartTypeSelect) chartTypeSelect.value = currentChartType;
@@ -1505,9 +1514,10 @@ const initDateRangeDropdown = () => {
       } catch (err) {
         console.error('[accountHistoryClient] Refresh balances failed', err);
         if (refreshTimer) { clearTimeout(refreshTimer); refreshTimer = null; }
-        if (mountPoint) {
-          (window as any).LumosErrorUtils.displayDismissibleError(mountPoint, err instanceof Error ? err.message : String(err), 'Failed to refresh balances');
-        }
+        // Replace the loading spinner with the history as it is, then show the error
+        await loadAccountHistoryData(currentAccountId);
+        const cardBody = mountPoint.closest('.card-body');
+        (window as any).LumosErrorUtils.displayDismissibleError(cardBody || mountPoint, err instanceof Error ? err.message : String(err), 'Failed to refresh balances');
       }
     });
   }
@@ -1583,15 +1593,21 @@ const initDateRangeDropdown = () => {
       } catch (err) {
         console.error('[accountHistoryClient] Resync orders failed', err);
         if (refreshTimer) { clearTimeout(refreshTimer); refreshTimer = null; }
-        if (mountPoint) {
-          (window as any).LumosErrorUtils.displayDismissibleError(mountPoint, err instanceof Error ? err.message : String(err), 'Failed to resync orders');
-        }
+        // Replace the loading spinner with the history as it is, then show the error
+        await loadAccountHistoryData(currentAccountId);
+        const cardBody = mountPoint.closest('.card-body');
+        (window as any).LumosErrorUtils.displayDismissibleError(cardBody || mountPoint, err instanceof Error ? err.message : String(err), 'Failed to resync orders');
       }
     });
   }
   
   // Initialize Date Range Dropdown
   initDateRangeDropdown();
+
+  // The chart controls move between over the chart and above it at a breakpoint: keep the title clear of them
+  window.addEventListener('resize', () => {
+    if (accountHistoryChart) accountHistoryChart.setTitle({ widthAdjust: getChartTitleWidthAdjust() });
+  });
 
   // Initial load
   loadAccountHistoryData(currentAccountId);

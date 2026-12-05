@@ -17,11 +17,12 @@
 
 <script src="https://code.highcharts.com/highcharts.js"></script>
 <script>
-  window.LUMOS_ACCOUNTS = <%- accountsJson %>;
-  window.LUMOS_SYMBOL_GROUPS = <%- symbolGroupsJson %>;
-  window.LUMOS_BROKERS = <%- brokersJson %>;
+  <%# Escape "<" so a name containing "</script>" cannot end this script block %>
+  window.LUMOS_ACCOUNTS = <%- accountsJson.replace(/</g, '\\u003c') %>;
+  window.LUMOS_SYMBOL_GROUPS = <%- symbolGroupsJson.replace(/</g, '\\u003c') %>;
+  window.LUMOS_BROKERS = <%- brokersJson.replace(/</g, '\\u003c') %>;
   window.lumos = window.lumos || {};
-  window.lumos.milestones = <%- JSON.stringify(milestones) %>;
+  window.lumos.milestones = <%- JSON.stringify(milestones).replace(/</g, '\\u003c') %>;
 </script>
 <script src="/common/searchableDropdown.js"></script>
 <script src="/common/bookmarkBar.js"></script>

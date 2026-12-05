@@ -73,7 +73,8 @@ export default async function ordersRequest(req: Request, res: Response) {
       brokerOrderId,
       orderId,
       dateRange,
-      executedDate
+      executedDate,
+      executedDateEnd
     } = req.query;
     
     // Create OrderFilter with validated parameters (SQL injection protection built-in)
@@ -89,7 +90,8 @@ export default async function ordersRequest(req: Request, res: Response) {
       typeof brokerOrderId === 'string' ? brokerOrderId : undefined,
       typeof orderId === 'string' ? orderId : undefined,
       typeof dateRange === 'string' ? dateRange : undefined,
-      typeof executedDate === 'string' ? executedDate : undefined
+      typeof executedDate === 'string' ? executedDate : undefined,
+      typeof executedDateEnd === 'string' ? executedDateEnd : undefined
     );
 
     // Handle Symbol Group filtering

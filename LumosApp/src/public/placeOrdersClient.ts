@@ -47,6 +47,38 @@ const showErrorModal = (message: string) => {
   }
 };
 
+/** Parse a quantity input: a positive whole number of shares, or null if it isn't one. */
+const parseWholeShares = (raw: string): number | null => {
+  const text = (raw || '').trim();
+  if (text === '') return null;
+  const value = Number(text);
+  return Number.isInteger(value) && value > 0 ? value : null;
+};
+
+/** True if value has at most `places` decimal places (allowing for binary floating point noise). */
+const hasAtMostDecimals = (value: number, places: number): boolean => {
+  const scaled = value * Math.pow(10, places);
+  return Math.abs(scaled - Math.round(scaled)) < 1e-6;
+};
+
+/** Return an error message if price isn't a valid limit price (same rules as the server), otherwise null. */
+const validatePrice = (price: number): string | null => {
+  if (!Number.isFinite(price) || price <= 0) return 'Valid price is required';
+  if (!hasAtMostDecimals(price, 4)) return 'Price can have at most 4 decimal places';
+  if (price >= 1 && !hasAtMostDecimals(price, 2)) return 'Prices of $1 or more can have at most 2 decimal places';
+  return null;
+};
+
+/** Read the error message from a failed response, falling back to `fallback`. */
+const readErrorMessage = async (response: Response, fallback: string): Promise<string> => {
+  try {
+    const body = await response.json();
+    return (body && body.error) || fallback;
+  } catch {
+    return fallback;
+  }
+};
+
 const fetchPlaceOrders = async (): Promise<PlaceOrderRow[]> => {
   const params = new URLSearchParams({
     sort: currentSort.key,
@@ -84,8 +116,8 @@ const saveNewOrder = async (): Promise<void> => {
   const accountId = accountSelect.value;
   const symbol = symbolInput.value.trim().toUpperCase();
   const action = actionSelect.value;
-  const price = parseFloat(priceInput.value);
-  const quantity = Math.round(parseFloat(quantityInput.value));
+  const price = Number(priceInput.value.trim() || NaN);
+  const quantity = parseWholeShares(quantityInput.value);
 
   if (!accountId) {
     showErrorModal('Account is required');
@@ -102,13 +134,14 @@ const saveNewOrder = async (): Promise<void> => {
     addingRow.removeAttribute('data-saving');
     return;
   }
-  if (isNaN(price) || price <= 0) {
-    showErrorModal('Valid price is required');
+  const priceError = validatePrice(price);
+  if (priceError) {
+    showErrorModal(priceError);
     addingRow.removeAttribute('data-saving');
     return;
   }
-  if (isNaN(quantity) || quantity <= 0) {
-    showErrorModal('Valid quantity is required');
+  if (quantity === null) {
+    showErrorModal('Quantity must be a whole number of shares');
     addingRow.removeAttribute('data-saving');
     return;
   }
@@ -123,8 +156,7 @@ const saveNewOrder = async (): Promise<void> => {
     });
 
     if (!response.ok) {
-      const error = await response.json();
-      throw new Error(error.error || 'Failed to add order');
+      throw new Error(await readErrorMessage(response, 'Failed to add order'));
     }
 
     const newOrder: PlaceOrderRow = await response.json();
@@ -134,7 +166,7 @@ const saveNewOrder = async (): Promise<void> => {
 
   } catch (error) {
     console.error('Error adding order:', error);
-    showErrorModal('Failed to add order');
+    showErrorModal(error instanceof Error && error.message ? error.message : 'Failed to add order');
     addingRow.removeAttribute('data-saving');
   }
 };
@@ -144,8 +176,7 @@ const deleteOrder = async (id: number): Promise<void> => {
     method: 'DELETE',
   });
   if (!response.ok) {
-    const error = await response.json();
-    throw new Error(error.error || 'Failed to delete order');
+    throw new Error(await readErrorMessage(response, 'Failed to delete order'));
   }
 };
 
@@ -169,66 +200,69 @@ const saveEditOrder = async (row: HTMLElement): Promise<void> => {
     return;
   }
 
-  const price = parseFloat(priceInput.value);
-  const quantity = Math.round(parseFloat(quantityInput.value));
+  const price = Number(priceInput.value.trim() || NaN);
+  const quantity = parseWholeShares(quantityInput.value);
 
-  if (isNaN(price) || price <= 0) {
-    showErrorModal('Valid price is required');
+  const priceError = validatePrice(price);
+  if (priceError) {
+    showErrorModal(priceError);
     return;
   }
-  if (isNaN(quantity) || quantity <= 0) {
-    showErrorModal('Valid quantity is required');
+  if (quantity === null) {
+    showErrorModal('Quantity must be a whole number of shares');
     return;
   }
 
-  // If order is OPEN, warn the user that saving will cancel open broker orders
-  const statusCell = row.querySelector('.order-status');
-  const status = statusCell?.textContent?.trim().toUpperCase();
-  // An open or partly filled order is still live at the broker and has to be cancelled before it changes
+  // An open or partly filled order is still live at the broker and has to be cancelled before it changes.
+  // The status shown may be stale; the server also answers 409 if it finds the order live, which opens this
+  // same confirmation.
+  const status = (row.getAttribute('data-status') || '').trim().toUpperCase();
   if (status === 'OPEN' || status === 'INDIVIDUAL_FILLS') {
-    // Show confirmation modal
-    const symbol = (row.querySelector('.order-symbol')?.textContent || '').trim();
-    const messageEl = document.getElementById('place-orders-modify-message');
-    if (messageEl) {
-      messageEl.textContent = symbol ? `Saving changes to "${symbol}" will cancel any existing OPEN orders on the broker. Do you want to continue?` : 'Saving changes will cancel any existing OPEN orders on the broker. Do you want to continue?';
-    }
-
-    (window as any)._pendingEditSave = { orderId, price, quantity, row };
-
-    const confirmBtn = document.getElementById('confirm-modify-order');
-    if (confirmBtn) {
-      const newHandler = async () => {
-        const pending = (window as any)._pendingEditSave;
-        if (!pending) return;
-        try {
-          await performSaveEditOrder(pending.orderId, pending.price, pending.quantity, true, pending.row);
-        } catch (err) {
-          // performSaveEditOrder shows errors
-        } finally {
-          (window as any)._pendingEditSave = null;
-          const modalEl = document.getElementById('placeOrdersModifyModal');
-          if (modalEl && (window as any).bootstrap) {
-            const modal = (window as any).bootstrap.Modal.getOrCreateInstance(modalEl);
-            modal.hide();
-          }
-        }
-      };
-      const newBtn = confirmBtn.cloneNode(true);
-      confirmBtn.parentNode?.replaceChild(newBtn, confirmBtn);
-      newBtn.addEventListener('click', newHandler);
-    }
-
-    const modalEl = document.getElementById('placeOrdersModifyModal');
-    if (modalEl && (window as any).bootstrap) {
-      const modal = (window as any).bootstrap.Modal.getOrCreateInstance(modalEl);
-      modal.show();
-    }
-
+    showModifyConfirm(orderId, price, quantity, row);
     return;
   }
 
   // Otherwise, just save immediately (no broker cancel required)
   await performSaveEditOrder(orderId, price, quantity, false, row);
+};
+
+/** Ask the user to confirm cancelling the live broker order before saving changes to it. */
+const showModifyConfirm = (orderId: number, price: number, quantity: number, row: HTMLElement | null) => {
+  const symbol = row ? (row.getAttribute('data-symbol') || (row.querySelector('.order-symbol')?.textContent || '')).trim() : '';
+  const messageEl = document.getElementById('place-orders-modify-message');
+  if (messageEl) {
+    messageEl.textContent = symbol ? `Saving changes to "${symbol}" will cancel any existing OPEN orders on the broker. Do you want to continue?` : 'Saving changes will cancel any existing OPEN orders on the broker. Do you want to continue?';
+  }
+
+  (window as any)._pendingEditSave = { orderId, price, quantity, row };
+
+  const confirmBtn = document.getElementById('confirm-modify-order');
+  if (confirmBtn) {
+    const newHandler = async () => {
+      const pending = (window as any)._pendingEditSave;
+      if (!pending) return;
+      (window as any)._pendingEditSave = null;
+      const modalEl = document.getElementById('placeOrdersModifyModal');
+      if (modalEl && (window as any).bootstrap) {
+        const modal = (window as any).bootstrap.Modal.getOrCreateInstance(modalEl);
+        modal.hide();
+      }
+      try {
+        await performSaveEditOrder(pending.orderId, pending.price, pending.quantity, true, pending.row);
+      } catch (err) {
+        // performSaveEditOrder shows errors
+      }
+    };
+    const newBtn = confirmBtn.cloneNode(true);
+    confirmBtn.parentNode?.replaceChild(newBtn, confirmBtn);
+    newBtn.addEventListener('click', newHandler);
+  }
+
+  const modalEl = document.getElementById('placeOrdersModifyModal');
+  if (modalEl && (window as any).bootstrap) {
+    const modal = (window as any).bootstrap.Modal.getOrCreateInstance(modalEl);
+    modal.show();
+  }
 };
 
 const performSaveEditOrder = async (orderId: number, price: number, quantity: number, cancelExisting: boolean, row: HTMLElement | null) => {
@@ -244,9 +278,24 @@ const performSaveEditOrder = async (orderId: number, price: number, quantity: nu
       body: JSON.stringify({ price, quantity, cancelExisting }),
     });
 
+    if (response.status === 409) {
+      let body: any = null;
+      try { body = await response.json(); } catch { body = null; }
+      const message = (body && body.error) || 'This order changed with the broker.';
+      if (body && body.code === 'CONFIRM_CANCEL' && !cancelExisting) {
+        // The order is live at the broker though the table didn't show it: confirm cancelling it first
+        if (row) row.removeAttribute('data-saving');
+        showModifyConfirm(orderId, price, quantity, row);
+        return;
+      }
+      // e.g. the order has executed: show why, then show its current state
+      showErrorModal(message);
+      await loadData();
+      return;
+    }
+
     if (!response.ok) {
-      const error = await response.json();
-      throw new Error(error.error || 'Failed to update order');
+      throw new Error(await readErrorMessage(response, 'Failed to update order'));
     }
 
     // After updating, reload statuses and table
@@ -275,7 +324,7 @@ const cancelEditOrder = (row: HTMLElement) => {
     priceCell.innerHTML = formatCurrency(parseFloat(originalPrice));
   }
   if (quantityCell && originalQuantity) {
-    quantityCell.innerHTML = formatQuantity(parseInt(originalQuantity));
+    quantityCell.innerHTML = formatQuantity(parseFloat(originalQuantity));
   }
   if (amountCell && originalAmount) {
     amountCell.innerHTML = formatOrderAmount(parseFloat(originalAmount));
@@ -293,9 +342,8 @@ const cancelEditOrder = (row: HTMLElement) => {
 const startEditOrder = (row: HTMLElement) => {
   if (row.classList.contains('editing')) return;
   
-  // Don't allow editing if order status is EXECUTED
-  const statusCell = row.querySelector('.order-status');
-  const status = statusCell?.textContent?.trim().toUpperCase();
+  // Don't allow editing if order status is EXECUTED (the server also refuses)
+  const status = (row.getAttribute('data-status') || '').trim().toUpperCase();
   if (status === 'EXECUTED') {
     return;
   }
@@ -314,9 +362,10 @@ const startEditOrder = (row: HTMLElement) => {
   
   if (!priceCell || !quantityCell || !actionsCell) return;
   
-  const currentPrice = priceCell.textContent?.replace('$', '').trim() || '0';
-  const currentQuantity = quantityCell.textContent?.trim() || '0';
-  const currentAmountRaw = (row.querySelector('.order-amount')?.textContent || '').replace('$', '').replace(/,/g, '').trim() || '0';
+  // Prefill from the raw values stored on the row, not the formatted cell text (which rounds the price)
+  const currentPrice = row.getAttribute('data-price') || '0';
+  const currentQuantity = row.getAttribute('data-quantity') || '0';
+  const currentAmountRaw = row.getAttribute('data-order-amount') || '0';
   
   row.setAttribute('data-original-price', currentPrice);
   row.setAttribute('data-original-quantity', currentQuantity);
@@ -325,18 +374,18 @@ const startEditOrder = (row: HTMLElement) => {
   // Put price input and calculator button together (same layout as add-row)
   priceCell.innerHTML = `
     <div class="d-flex align-items-center">
-      <input type="number" class="form-control form-control-sm edit-price" value="${currentPrice}" step="0.01" min="0" style="flex: 1; min-width: 120px;">
+      <input type="number" class="form-control form-control-sm edit-price" value="${escapeHtml(currentPrice)}" step="any" min="0" style="flex: 1; min-width: 120px;">
       <button class="btn btn-sm btn-outline-secondary ms-1 calc-btn" title="Calculate Quantity" style="padding: 0.25rem 0.4rem;">
         <i class="fa-solid fa-calculator"></i>
       </button>
     </div>
   `;
-  quantityCell.innerHTML = `<input type="number" class="form-control form-control-sm edit-quantity" value="${currentQuantity}" step="1" min="1">`;
+  quantityCell.innerHTML = `<input type="number" class="form-control form-control-sm edit-quantity" value="${escapeHtml(currentQuantity)}" step="1" min="1">`;
   
   // Amount cell: read-only input (calculator located next to price)
   const amountCell = row.querySelector('.order-amount');
   if (amountCell) {
-    amountCell.innerHTML = `<input type="text" class="form-control form-control-sm edit-order-amount" value="${formatOrderAmount(parseFloat(currentAmountRaw))}" readonly style="width: 100%;">`;
+    amountCell.innerHTML = `<input type="text" class="form-control form-control-sm edit-order-amount" value="${escapeHtml(formatOrderAmount(parseFloat(currentAmountRaw)))}" readonly style="width: 100%;">`;
   }
   
   actionsCell.innerHTML = `
@@ -424,17 +473,41 @@ const attachHandlersToRow = (row: HTMLElement): void => {
 
     (window as any)._pendingDeleteOrderId = id;
 
+    // While a delete runs (it may be cancelling a live broker order), keep the dialog open, so it can't be
+    // reopened for another order with the confirm button still disabled by the running request
+    const deleteModalEl = document.getElementById('placeOrdersDeleteModal');
+    if (deleteModalEl && !deleteModalEl.hasAttribute('data-delete-guard')) {
+      deleteModalEl.setAttribute('data-delete-guard', 'true');
+      deleteModalEl.addEventListener('hide.bs.modal', (ev) => {
+        if ((window as any)._deleteOrderInFlight) ev.preventDefault();
+      });
+    }
+
     const confirmBtn = document.getElementById('confirm-delete-order');
     if (confirmBtn) {
       const newHandler = async () => {
         const id = (window as any)._pendingDeleteOrderId;
         if (!id) return;
+        const btn = document.getElementById('confirm-delete-order') as HTMLButtonElement | null;
+        // Only one delete request at a time: it may cancel a live broker order
+        if (btn?.disabled) return;
+        const originalHtml = btn ? btn.innerHTML : '';
+        if (btn) {
+          btn.disabled = true;
+          btn.innerHTML = '<span class="spinner-border spinner-border-sm" role="status" aria-hidden="true"></span>';
+        }
+        (window as any)._deleteOrderInFlight = true;
         try {
           await deleteOrder(id);
         } catch (error) {
           showErrorModal(error instanceof Error && error.message ? error.message : 'Failed to delete order');
         } finally {
+          (window as any)._deleteOrderInFlight = false;
           (window as any)._pendingDeleteOrderId = null;
+          if (btn) {
+            btn.disabled = false;
+            btn.innerHTML = originalHtml;
+          }
           const modalEl = document.getElementById('placeOrdersDeleteModal');
           if (modalEl && (window as any).bootstrap) {
             const modal = (window as any).bootstrap.Modal.getOrCreateInstance(modalEl);
@@ -466,9 +539,11 @@ const handleSort = (key: ColumnKey) => {
   loadData();
 };
 
+// Format a price: 2 decimals, or up to 4 when the price has them (e.g. $0.4567)
 const formatCurrency = (value: number | string): string => {
   const numValue = typeof value === 'string' ? parseFloat(value) : value;
-  return `$${numValue.toFixed(2)}`;
+  if (!isFinite(numValue)) return '';
+  return `$${numValue.toFixed(4).replace(/0{1,2}$/, '')}`;
 };
 
 // Format order amount with comma separator when >= 1,000
@@ -553,16 +628,16 @@ const renderTable = (orders: PlaceOrderRow[] | null): void => {
       ${tableHeader}
       <tbody>
         ${orders.map(order => `
-          <tr data-order-id="${order.PlaceOrderID}">
-            <td class="order-account">${order.AccountName || 'Unknown'}</td>
-            <td class="order-broker-order-id">${order.BrokerOrderID ?? ''}</td>
-            <td class="order-symbol">${order.Symbol}</td>
-            <td class="order-action">${order.Action}</td>
+          <tr data-order-id="${escapeHtml(order.PlaceOrderID)}" data-price="${escapeHtml(order.Price)}" data-quantity="${escapeHtml(order.Quantity)}" data-order-amount="${escapeHtml(order.OrderAmount)}" data-status="${escapeHtml(order.Status || '')}" data-symbol="${escapeHtml(order.Symbol)}">
+            <td class="order-account">${escapeHtml(order.AccountName || 'Unknown')}</td>
+            <td class="order-broker-order-id">${escapeHtml(order.BrokerOrderID ?? '')}</td>
+            <td class="order-symbol">${escapeHtml(order.Symbol)}</td>
+            <td class="order-action">${escapeHtml(order.Action)}</td>
             <td class="order-price">${formatCurrency(order.Price)}</td>
             <td class="order-current-price">${typeof order.CurrentPrice !== 'undefined' && order.CurrentPrice != null ? formatCurrency(order.CurrentPrice) : ''}</td>
             <td class="order-quantity">${formatQuantity(order.Quantity)}</td>
             <td class="order-amount">${formatOrderAmount(order.OrderAmount)}</td>
-            <td class="order-status">${order.Status || ''}</td>
+            <td class="order-status">${escapeHtml(order.Status || '')}</td>
             <td class="order-last-updated">${formatDateTime(order.LastUpdated)}</td>
             <td style="white-space: nowrap;" class="actions">
               <button class="btn btn-sm btn-danger delete-btn" title="Delete">
@@ -590,9 +665,18 @@ const renderTable = (orders: PlaceOrderRow[] | null): void => {
 
 const updateOrderAmount = (priceInput: HTMLInputElement, quantityInput: HTMLInputElement, amountDisplay: HTMLInputElement) => {
   const price = parseFloat(priceInput.value) || 0;
-  const quantity = parseInt(quantityInput.value) || 0;
-  const amount = price * quantity;
-  amountDisplay.value = formatOrderAmount(amount);
+  // Same parsing as save, so the preview matches what is placed
+  const quantityText = quantityInput.value.trim();
+  const quantity = parseWholeShares(quantityText);
+  if (quantityText !== '' && quantity === null) {
+    quantityInput.classList.add('is-invalid');
+    quantityInput.title = 'Quantity must be a whole number of shares';
+    amountDisplay.value = 'Whole shares only';
+    return;
+  }
+  quantityInput.classList.remove('is-invalid');
+  quantityInput.removeAttribute('title');
+  amountDisplay.value = formatOrderAmount(price * (quantity ?? 0));
 };
 
 const showCalculateQuantityModal = (priceInput: HTMLInputElement, quantityInput: HTMLInputElement, amountDisplay: HTMLInputElement) => {
@@ -616,7 +700,8 @@ const showCalculateQuantityModal = (priceInput: HTMLInputElement, quantityInput:
   const updateCalc = () => {
     const dollarAmount = parseFloat(dollarInput.value) || 0;
     if (dollarAmount > 0 && price > 0) {
-      const calculatedQty = Math.ceil(dollarAmount / price);
+      // Round away floating point noise first ($69 / $2.30 is 30.000000000000004, which should be 30)
+      const calculatedQty = Math.ceil(Math.round((dollarAmount / price) * 1e6) / 1e6);
       quantityDisplay.value = calculatedQty.toString();
     } else {
       quantityDisplay.value = '';
@@ -666,7 +751,7 @@ const startAddNewOrder = async (): Promise<void> => {
   const accounts = (window as any).lumos?.accounts || [];
   // Only accounts whose broker Lumos can place orders with
   const orderAccounts = accounts.filter((a: any) => a.CanPlaceOrders);
-  const accountOptions = orderAccounts.map((a: Account) => `<option value="${a.AccountID}">${a.Name}</option>`).join('');
+  const accountOptions = orderAccounts.map((a: Account) => `<option value="${escapeHtml(a.AccountID)}">${escapeHtml(a.Name)}</option>`).join('');
 
   const addRowHtml = `
     <tr class="adding">
@@ -688,7 +773,7 @@ const startAddNewOrder = async (): Promise<void> => {
       </td>
       <td>
         <div class="d-flex align-items-center">
-          <input type="number" class="form-control form-control-sm" id="new-price" placeholder="Price" step="0.01" min="0" style="flex: 1; min-width: 120px;">
+          <input type="number" class="form-control form-control-sm" id="new-price" placeholder="Price" step="any" min="0" style="flex: 1; min-width: 120px;">
           <button class="btn btn-sm btn-outline-secondary ms-1 calc-btn" title="Calculate Quantity" style="padding: 0.25rem 0.4rem;">
             <i class="fa-solid fa-calculator"></i>
           </button>
@@ -832,11 +917,21 @@ document.addEventListener('DOMContentLoaded', () => {
     btn.innerHTML = '<span class="spinner-border spinner-border-sm" role="status" aria-hidden="true"></span>';
     try {
       const response = await fetch(`${REQUEST_ENDPOINT}?action=processOrders`, { method: 'POST' });
-      if (!response.ok) throw new Error('Failed to process orders');
+      if (!response.ok) throw new Error(await readErrorMessage(response, 'Failed to process orders'));
+      const result = await response.json();
       await loadData();
+      const errors: string[] = Array.isArray(result?.errors) ? result.errors : [];
+      const container = document.querySelector('[data-place-orders-table-root]')?.parentElement || document.body;
+      // Clear the previous run's problems so they don't read as this run's
+      (window as any).LumosErrorUtils.clearErrors(container);
+      if (errors.length > 0) {
+        const placed = Number(result?.placed) || 0;
+        const title = `Processing orders: ${errors.length} problem${errors.length === 1 ? '' : 's'}${placed > 0 ? ` (${placed} placed)` : ''}`;
+        (window as any).LumosErrorUtils.displayDismissibleError(container, errors.map(e => `- ${e}`).join('\n'), title);
+      }
     } catch (err) {
       console.error('Failed to process orders:', err);
-      showErrorModal('Failed to process orders');
+      showErrorModal(err instanceof Error && err.message ? err.message : 'Failed to process orders');
     } finally {
       btn.disabled = false;
       btn.innerHTML = originalHtml;

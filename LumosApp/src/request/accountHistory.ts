@@ -1,5 +1,5 @@
 import { Request, Response } from 'express';
-import { AccountHistory, DataAccess } from 'lumostrade';
+import { AccountHistory, DataAccess, RollupPeriod, RollupUtils } from 'lumostrade';
 import { AccountHistoryFilter } from '../database/AccountHistoryFilter';
 import { AppDataAccess } from '../database/AppDataAccess';
 
@@ -15,6 +15,8 @@ export type AccountHistoryBalanceResponse = {
   TransferDescription: string | null;
   OrdersExecuted: number | null;
   PeriodEnd: string | null;
+  /** First day (YYYY-MM-DD, Eastern) of the rollup period ending on PeriodEnd: the Monday of a week, the first business day of a month. */
+  PeriodStart: string | null;
   Comment: string | null;
 };
 
@@ -31,7 +33,7 @@ type AccountHistoryApiResponse = {
   appliedEndDate?: string | null;
 };
 
-const mapToResponse = (balance: AccountHistory): AccountHistoryBalanceResponse => {
+const mapToResponse = (balance: AccountHistory, rollupPeriod: RollupPeriod): AccountHistoryBalanceResponse => {
   // Format PeriodEnd as YYYY-MM-DD string
   // MySQL returns DATE as UTC midnight, so we need to extract UTC date components
   let atDayEndStr: string | null = null;
@@ -54,8 +56,9 @@ const mapToResponse = (balance: AccountHistory): AccountHistoryBalanceResponse =
     TransferAmount: balance.TransferAmount,
     TransferDescription: balance.TransferDescription ?? null,
     OrdersExecuted: balance.OrdersExecuted ?? null,
-    PeriodEnd: atDayEndStr
-    ,
+    PeriodEnd: atDayEndStr,
+    // The same period the row's totals (e.g. OrdersExecuted) were summed over; noon UTC keeps the Eastern date
+    PeriodStart: atDayEndStr ? RollupUtils.GetRollupPeriod(rollupPeriod, new Date(atDayEndStr + 'T12:00:00Z'))[0] : null,
     Comment: balance.Comment ?? null
   };
 };
@@ -103,7 +106,7 @@ export default async function accountHistoryRequest(req: Request, res: Response)
     const balances = await AppDataAccess.GetAccountHistory(filter);
     
     // Map to response format
-    const historyResponse: AccountHistoryBalanceResponse[] = balances.map(mapToResponse);
+    const historyResponse: AccountHistoryBalanceResponse[] = balances.map(b => mapToResponse(b, filter.rollupPeriod));
 
     // Calculate asOf from most recent BalanceUpdateTime
     const updateTimes = balances

@@ -80,7 +80,7 @@ const updateSymbolGroup = async (id: number, name: string, symbols: string, roll
     body: JSON.stringify({ name, symbols, rollup }),
   });
   if (!response.ok) {
-    const error = await response.json();
+    const error = await response.json().catch(() => ({}));
     throw new Error(error.error || 'Failed to update symbol group');
   }
 };
@@ -94,7 +94,7 @@ const addSymbolGroup = async (name: string, symbols: string, rollup: boolean): P
     body: JSON.stringify({ name, symbols, rollup }),
   });
   if (!response.ok) {
-    const error = await response.json();
+    const error = await response.json().catch(() => ({}));
     throw new Error(error.error || 'Failed to add symbol group');
   }
   return response.json();
@@ -292,8 +292,8 @@ const renderTable = (groups: SymbolGroupRow[] | null): void => {
       <tbody>
         ${groups.map(group => `
           <tr data-group-id="${group.ID}">
-            <td class="group-name">${group.Name}</td>
-            <td class="group-symbols">${group.Symbols}</td>
+            <td class="group-name">${escapeHtml(group.Name)}</td>
+            <td class="group-symbols">${escapeHtml(group.Symbols)}</td>
             <td class="group-rollup">${group.RollupGroup ? '<span class="badge bg-success">Yes</span>' : '<span class="badge bg-secondary">No</span>'}</td>
             <td class="group-last-updated">${formatDate(group.LastUpdated)}</td>
             <td class="actions" style="white-space: nowrap;">
@@ -334,7 +334,9 @@ const startAddNewGroup = async (): Promise<void> => {
   const editingRow = document.querySelector('tr.editing') as HTMLElement;
   if (editingRow) {
     const id = parseInt(editingRow.getAttribute('data-group-id') || '0');
-    await saveEditGroup(editingRow, id, false);
+    await saveEditGroup(editingRow, id, true); // Explicit, so a validation problem is explained instead of Add doing nothing
+    // The save was rejected; leave that row in edit mode instead of opening another
+    if (editingRow.classList.contains('editing')) return;
   }
 
   // Find the existing table
@@ -353,6 +355,7 @@ const startAddNewGroup = async (): Promise<void> => {
       <td><input type="text" class="form-control form-control-sm" id="new-name" placeholder="Group Name" style="width: 100%;"></td>
       <td><input type="text" class="form-control form-control-sm" id="new-symbols" placeholder="AAPL,GOOGL,MSFT" style="width: 100%;"></td>
       <td><input type="checkbox" class="form-check-input" id="new-rollup" title="Include this group in rollup charts"></td>
+      <td></td>
       <td style="white-space: nowrap;">
         <button class="btn btn-success btn-sm save-btn" title="Save">
           <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" fill="currentColor" class="bi bi-check-lg" viewBox="0 0 16 16"><path d="M12.736 3.97a.733.733 0 0 1 1.047 0c.286.289.29.756.01 1.05L7.88 12.01a.733.733 0 0 1-1.065.02L3.217 8.384a.757.757 0 0 1 0-1.06.733.733 0 0 1 1.047 0l3.052 3.093 5.4-6.425a.247.247 0 0 1 .02-.022Z"/></svg>
@@ -365,6 +368,10 @@ const startAddNewGroup = async (): Promise<void> => {
   `;
 
   tbody.insertAdjacentHTML('afterbegin', addRowHtml);
+
+  // Hide the "No symbol groups found." row while adding
+  const noRows = tbody.querySelector('.no-rows') as HTMLElement | null;
+  if (noRows) noRows.style.display = 'none';
 
   const addRow = tbody.querySelector('.adding');
   if (addRow) {
@@ -398,6 +405,8 @@ const cancelAddGroup = (): void => {
   if (addRow) {
     addRow.remove();
   }
+  const noRows = document.querySelector('[data-symbol-groups-table-root] .no-rows') as HTMLElement | null;
+  if (noRows) noRows.style.display = '';
 };
 
 const saveNewGroup = async (isExplicit: boolean = false): Promise<void> => {
@@ -445,8 +454,9 @@ const saveNewGroup = async (isExplicit: boolean = false): Promise<void> => {
       const parent = addRow.parentElement;
       const newRowHtml = `
         <tr data-group-id="${newGroup.ID}">
-          <td class="group-name">${newGroup.Name}</td>
-          <td class="group-symbols">${newGroup.Symbols}</td>
+          <td class="group-name">${escapeHtml(newGroup.Name)}</td>
+          <td class="group-symbols">${escapeHtml(newGroup.Symbols)}</td>
+          <td class="group-rollup">${newGroup.RollupGroup ? '<span class="badge bg-success">Yes</span>' : '<span class="badge bg-secondary">No</span>'}</td>
           <td class="group-last-updated">${formatDate(newGroup.LastUpdated)}</td>
           <td class="actions" style="white-space: nowrap;">
               <button class="btn btn-sm btn-danger delete-btn ms-1" title="${editsEnabled ? 'Delete' : 'Unavailable in demo mode'}" ${editsEnabled ? '' : 'disabled aria-disabled="true"'}>
@@ -472,17 +482,16 @@ const saveNewGroup = async (isExplicit: boolean = false): Promise<void> => {
     console.error('Error saving new group:', error);
     const errorMessage = error instanceof Error ? error.message : 'Failed to save new group';
     addRow.removeAttribute('data-saving');
-    if (isExplicit) {
-      showErrorModal(errorMessage, () => {
+    // Show the server's reason and keep the add row so the user can fix it (only Cancel/Escape discards it)
+    showErrorModal(errorMessage, () => {
+      if (isExplicit) {
         const nameInput = document.getElementById('new-name') as HTMLInputElement | null;
         if (nameInput) {
           nameInput.focus();
           nameInput.select();
         }
-      });
-    } else {
-      cancelAddGroup();
-    }
+      }
+    });
   }
 };
 
@@ -528,8 +537,8 @@ const startEditGroup = (row: HTMLElement): void => {
   row.dataset.originalSymbols = currentSymbols;
   row.dataset.originalRollup = (rollupChecked ? 'true' : 'false');
 
-  nameCell.innerHTML = `<input type="text" class="form-control form-control-sm" value="${currentName}" style="width: 100%">`;
-  symbolsCell.innerHTML = `<input type="text" class="form-control form-control-sm" value="${currentSymbols}" style="width: 100%">`;
+  nameCell.innerHTML = `<input type="text" class="form-control form-control-sm" value="${escapeHtml(currentName)}" style="width: 100%">`;
+  symbolsCell.innerHTML = `<input type="text" class="form-control form-control-sm" value="${escapeHtml(currentSymbols)}" style="width: 100%">`;
   rollupCell.innerHTML = `<input type="checkbox" class="form-check-input" title="Include this group in rollup charts">`;
   (rollupCell.querySelector('input') as HTMLInputElement).checked = rollupChecked;
 
@@ -631,17 +640,16 @@ const saveEditGroup = async (row: HTMLElement, id: number, isExplicit: boolean =
     console.error('Error saving group:', error);
     const errorMessage = error instanceof Error ? error.message : 'Failed to save changes';
     row.removeAttribute('data-saving');
-    if (isExplicit) {
-      showErrorModal(errorMessage, () => {
+    // Show the server's reason and keep the row in edit mode (only Cancel/Escape reverts it)
+    showErrorModal(errorMessage, () => {
+      if (isExplicit) {
         const nameInput = row.querySelector('.group-name input') as HTMLInputElement;
         if (nameInput) {
           nameInput.focus();
           nameInput.select();
         }
-      });
-    } else {
-      cancelEditGroup(row);
-    }
+      }
+    });
   }
 };
 
@@ -743,7 +751,9 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // If any Bootstrap modal is currently open, do not perform auto-save/auto-cancel
     // This prevents modal interactions (OK button) from causing the editing row to be auto-saved/cancelled.
-    if (document.querySelector('.modal.show')) return;
+    // Bootstrap's own close handler runs first and removes .show from the modal at once, so also check the
+    // body's modal-open class and whether the click came from inside a modal (its OK button, X or backdrop)
+    if (document.querySelector('.modal.show') || document.body.classList.contains('modal-open') || target.closest('.modal')) return;
 
     // Handle editing row
     const editingRow = document.querySelector('tr.editing') as HTMLElement;

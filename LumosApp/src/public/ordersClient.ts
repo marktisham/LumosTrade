@@ -56,6 +56,12 @@ const numberFormatterNoDecimals = new Intl.NumberFormat(undefined, {
   maximumFractionDigits: 0
 });
 
+// Share quantities: whole numbers as-is, fractional shares with up to 4 decimals
+const quantityFormatter = new Intl.NumberFormat(undefined, {
+  minimumFractionDigits: 0,
+  maximumFractionDigits: 4
+});
+
 
 const formatCurrency = (value: number): string => {
   if (value < 0) {
@@ -163,7 +169,7 @@ const buildAccountFilterOptions = (): DropdownOption[] => {
       options.push({
         value: `broker:${broker.BrokerID}`,
         label: `All ${groupName}`,
-        labelHtml: `<em>All ${groupName}</em>`,
+        labelHtml: `<em>All ${escapeHtml(groupName)}</em>`,
         group: groupName
       });
     }
@@ -182,7 +188,7 @@ const buildAccountFilterOptions = (): DropdownOption[] => {
       options.push({
         value: `broker:${brokerId}`,
         label: `All ${groupName}`,
-        labelHtml: `<em>All ${groupName}</em>`,
+        labelHtml: `<em>All ${escapeHtml(groupName)}</em>`,
         group: groupName
       });
     }
@@ -233,7 +239,7 @@ const columns: ColumnConfig[] = [
     const q = Number.isFinite(Number(row.Quantity)) ? Number(row.Quantity) : 0;
     const sellActions = new Set(['SELL', 'SELL_SHORT', 'SELL_TO_SHORT']);
     const display = sellActions.has(row.Action) ? -Math.abs(q) : q;
-    return numberFormatterNoDecimals.format(display);
+    return quantityFormatter.format(display);
   } },
   {
     key: 'Price',
@@ -360,7 +366,9 @@ const renderStatsSection = (container: HTMLElement, orders: OrderRow[], asOf: st
   // Quantities for Open Qty (add buys and buyToCovers, subtract sells and sellShorts)
   const buyQty = orders.reduce((s, o) => s + ((o.Action === 'BUY' || o.Action === 'BUY_TO_COVER') ? (Number.isFinite(o.Quantity) ? o.Quantity : 0) : 0), 0);
   const sellQty = orders.reduce((s, o) => s + ((o.Action === 'SELL' || o.Action === 'SELL_SHORT') ? (Number.isFinite(o.Quantity) ? o.Quantity : 0) : 0), 0);
-  const openQty = Math.round(buyQty - sellQty);
+  // Keep fractional shares; only treat floating point leftovers as zero
+  const rawOpenQty = buyQty - sellQty;
+  const openQty = Math.abs(rawOpenQty) < 1e-9 ? 0 : rawOpenQty;
 
   const subtotalLines = [
     buyTotalRounded !== 0 ? `<div class="small text-muted">Buy: ${formatCurrencyNoDecimals(Math.abs(buyTotalRounded))}</div>` : '',
@@ -379,11 +387,11 @@ const renderStatsSection = (container: HTMLElement, orders: OrderRow[], asOf: st
   } else if (openQty > 0) {
     if (costBasis > 0) {
       const breakevenPrice = costBasis / openQty;
-      openQtyLine = `<div class="mt-2"><div class="small text-muted">Holding: ${numberFormatterNoDecimals.format(openQty)} @ ${formatCurrency(breakevenPrice)}</div></div>`;
+      openQtyLine = `<div class="mt-2"><div class="small text-muted">Holding: ${quantityFormatter.format(openQty)} @ ${formatCurrency(breakevenPrice)}</div></div>`;
     } else if (costBasis < 0) {
-      openQtyLine = `<div class="mt-2"><div class="small text-muted">Open Qty: ${numberFormatterNoDecimals.format(openQty)} (House Money!)</div></div>`;
+      openQtyLine = `<div class="mt-2"><div class="small text-muted">Open Qty: ${quantityFormatter.format(openQty)} (House Money!)</div></div>`;
     } else {
-      openQtyLine = `<div class="mt-2"><div class="small text-muted">Open Qty: ${numberFormatterNoDecimals.format(openQty)}</div></div>`;
+      openQtyLine = `<div class="mt-2"><div class="small text-muted">Open Qty: ${quantityFormatter.format(openQty)}</div></div>`;
     }
   }
 
@@ -721,8 +729,8 @@ const renderOrdersTable = (
         lumosSymbolGroups.forEach(sg => {
           if (sg.Symbols) {
             const groupSymbols = sg.Symbols.split(',').map(s => s.trim());
-            // Check if any symbol in the group is in the distinct symbols list
-            if (groupSymbols.some(s => distinctSymbolSet.has(s))) {
+            // Check if any symbol in the group is in the distinct symbols list (always keep the selected group)
+            if (groupSymbols.some(s => distinctSymbolSet.has(s)) || symbol === `group:${sg.ID}`) {
                options.push({
                  value: `group:${sg.ID}`,
                  label: sg.Name,
@@ -733,8 +741,13 @@ const renderOrdersTable = (
         });
       }
 
-      // Add individual symbols
-      distinctSymbols.forEach(sym => {
+      // Add individual symbols, always including the selected one so the filter doesn't read "All"
+      const symbolOptions = [...distinctSymbols];
+      if (symbol !== null && !symbol.startsWith('group:') && !distinctSymbolSet.has(symbol)) {
+        symbolOptions.push(symbol);
+        symbolOptions.sort();
+      }
+      symbolOptions.forEach(sym => {
         options.push({
           value: sym,
           label: sym,
@@ -873,8 +886,15 @@ const renderOrdersTable = (
       }
       select.appendChild(allOption);
       
-      // Add action options from distinct actions in result set
-      distinctActions.forEach((action: string) => {
+      // Add action options from distinct actions in result set, always including the selected one
+      const toFilterValue = (action: string) => action.toLowerCase().replace(/_([a-z])/g, (_, letter) => letter.toUpperCase());
+      const actionOptions = [...distinctActions];
+      if (actionFilter !== 'all' && !actionOptions.some(a => toFilterValue(a) === actionFilter)) {
+        // e.g. 'buyToCover' -> 'BUY_TO_COVER'
+        actionOptions.push(String(actionFilter).replace(/([A-Z])/g, '_$1').toUpperCase());
+        actionOptions.sort();
+      }
+      actionOptions.forEach((action: string) => {
         const option = document.createElement('option');
         // Convert action to filter value (e.g., "BUY_TO_OPEN" -> "buyToOpen")
         const filterValue = action.toLowerCase().replace(/_([a-z])/g, (_, letter) => letter.toUpperCase());
@@ -1092,13 +1112,9 @@ const renderOrdersTable = (
         }
         cell.appendChild(wrapperDiv);
       } else {
-        // For cells that may contain HTML (e.g., column.formatter generated anchor), insert as HTML
-        const hasHtml = /<\/?[a-z][\s\S]*>/i.test(String(displayValue));
-        if (hasHtml) {
-          cell.innerHTML = String(displayValue);
-        } else {
-          cell.textContent = String(displayValue);
-        }
+        // Plain text only: these values (symbol, action, ...) come from the database. The one column whose
+        // formatter builds HTML (TradeID) is rendered above.
+        cell.textContent = String(displayValue);
       }
       tr.appendChild(cell);
     });
@@ -1187,7 +1203,8 @@ const fetchOrdersData = async (
   brokerOrderId: number | null,
   orderId: number | null,
   dateRange: string,
-  executedDate: string | null
+  executedDate: string | null,
+  executedDateEnd: string | null = null
 ): Promise<OrdersApiResponse> => {
   const params = new URLSearchParams({
     sortKey: sort.key,
@@ -1223,6 +1240,9 @@ const fetchOrdersData = async (
 
   if (executedDate !== null) {
     params.set('executedDate', executedDate);
+    if (executedDateEnd !== null) {
+      params.set('executedDateEnd', executedDateEnd);
+    }
   }
 
   const response = await fetch(`${REQUEST_ENDPOINT}?${params.toString()}`, {
@@ -1257,7 +1277,11 @@ const initializeOrdersTable = (mountPoint: HTMLElement) => {
   const urlParams = new URLSearchParams(window.location.search);
   const tradeIdParam = urlParams.get('tradeId');
   const accountIdParam = urlParams.get('accountId');
-  const executedDateParam = urlParams.get('executedDate');
+  // Orders executed on executedDate, or from executedDate through executedDateEnd (YYYY-MM-DD, Eastern)
+  const isYmd = (value: string | null): value is string => value !== null && /^\d{4}-\d{2}-\d{2}$/.test(value);
+  const executedDateParam = isYmd(urlParams.get('executedDate')) ? urlParams.get('executedDate') : null;
+  const executedDateEndRaw = urlParams.get('executedDateEnd');
+  const executedDateEndParam = executedDateParam && isYmd(executedDateEndRaw) && executedDateEndRaw >= executedDateParam ? executedDateEndRaw : null;
   
   // Initialize with defaults
   let sort = DEFAULT_SORT;
@@ -1341,8 +1365,11 @@ const initializeOrdersTable = (mountPoint: HTMLElement) => {
     orderId: number | null;
     dateRange: string;
     executedDate: string | null;
+    executedDateEnd: string | null;
     distinctSymbols: string[];
     distinctActions: string[];
+    // The filters (other than symbol, action and date) that the symbol and action lists were collected under
+    filterListContext: string;
     showRunningTotals: boolean;
   } = {
     orders: [],
@@ -1358,8 +1385,10 @@ const initializeOrdersTable = (mountPoint: HTMLElement) => {
     orderId,
     dateRange,
     executedDate: executedDateParam || null,
+    executedDateEnd: executedDateEndParam,
     distinctSymbols: [],
     distinctActions: [],
+    filterListContext: '',
     showRunningTotals: showRunningTotalsDefault
   };
   
@@ -1381,6 +1410,7 @@ const initializeOrdersTable = (mountPoint: HTMLElement) => {
     state.orderId = null;
     state.dateRange = 'LAST_30_DAYS';
     state.executedDate = null;
+    state.executedDateEnd = null;
     state.sort = DEFAULT_SORT;
     state.showRunningTotals = false;
     void load(DEFAULT_SORT);
@@ -1401,12 +1431,14 @@ const initializeOrdersTable = (mountPoint: HTMLElement) => {
       state.brokerOrderId = savedState.brokerOrderId;
       state.orderId = savedState.orderId;
       state.dateRange = savedState.dateRange || 'LAST_30_DAYS';
-      // Ensure UI dropdown reflects restored dateRange if present
+      // Bookmarks use their own date range, not a date from a link
+      state.executedDate = null;
+      state.executedDateEnd = null;
+      // Ensure UI dropdown reflects restored dateRange (and the bookmark's account milestones)
       try {
-        const dropdown = (window as any).DateRangeDropdownInstance as any;
-        if (dropdown && state.dateRange) {
-          dropdown.setAccountId(state.accountId ?? null);
-          dropdown.setValue(state.dateRange);
+        if (dateRangeDropdown && state.dateRange) {
+          dateRangeDropdown.setAccountId(state.accountId ?? null);
+          dateRangeDropdown.setValue(state.dateRange);
         }
       } catch {}
       void load();
@@ -1530,6 +1562,7 @@ const initializeOrdersTable = (mountPoint: HTMLElement) => {
     state.dateRange = dateRange;
     // Clear executedDate when user selects a preset filter
     state.executedDate = null;
+    state.executedDateEnd = null;
     // Keep running totals visible if feature is enabled and on Filled ascending sort
     if (!isRunningTotalsEnabled() || state.sort.key !== 'ExecutedTime' || state.sort.direction !== 'asc') {
       state.showRunningTotals = false;
@@ -1576,7 +1609,8 @@ const initializeOrdersTable = (mountPoint: HTMLElement) => {
         state.brokerOrderId,
         state.orderId,
         state.dateRange,
-        state.executedDate
+        state.executedDate,
+        state.executedDateEnd
       );
       if (sequence !== loadSequence) { if (loadingTimer) clearTimeout(loadingTimer); return; }
       
@@ -1584,6 +1618,13 @@ const initializeOrdersTable = (mountPoint: HTMLElement) => {
       state.orders = data.orders;
       state.asOf = data.asOf;
       
+      // The earlier symbol and action lists are only kept while the filters that decide which orders exist
+      // are unchanged (the date range is left out: values seen under another range are still valid choices)
+      const filterListContext = JSON.stringify([state.accountId, state.brokerId, state.tradeStatusFilter,
+        state.tradeId, state.brokerOrderId, state.orderId]);
+      const sameListContext = filterListContext === state.filterListContext;
+      state.filterListContext = filterListContext;
+
       // Extract distinct symbols from orders and sort alphabetically
       const symbolSet = new Set<string>();
       data.orders.forEach(order => {
@@ -1591,6 +1632,10 @@ const initializeOrdersTable = (mountPoint: HTMLElement) => {
           symbolSet.add(order.Symbol);
         }
       });
+      // While a symbol (or group) is selected, keep the earlier list so the dropdown doesn't shrink to it
+      if (state.symbol !== null && sameListContext) {
+        state.distinctSymbols.forEach(sym => symbolSet.add(sym));
+      }
       state.distinctSymbols = Array.from(symbolSet).sort();
       
       // Extract distinct actions from orders and sort alphabetically
@@ -1600,6 +1645,10 @@ const initializeOrdersTable = (mountPoint: HTMLElement) => {
           actionSet.add(order.Action);
         }
       });
+      // Likewise keep the earlier actions while an action is selected
+      if (state.actionFilter !== 'all' && sameListContext) {
+        state.distinctActions.forEach(action => actionSet.add(action));
+      }
       state.distinctActions = Array.from(actionSet).sort();
       
       // Check if Running Totals feature should be enabled
@@ -1674,7 +1723,27 @@ const initializeOrdersTable = (mountPoint: HTMLElement) => {
           handleDateRangeChange(value);
         }
       });
+      // A date (or range) from a link overrides the dropdown's range: show it instead of the range's name
+      if (state.executedDate) {
+        const label = formatExecutedDateLabel(state.executedDate, state.executedDateEnd);
+        const labelEl = document.getElementById('orders-date-range-label');
+        if (labelEl) {
+          labelEl.textContent = label;
+          labelEl.title = label;
+        }
+        document.querySelectorAll('#orders-date-range-list .dropdown-item.active').forEach(el => el.classList.remove('active'));
+      }
     }
+  };
+
+  // e.g. 'Jan 5, 2026' or 'Jan 5 - Jan 11, 2026'
+  const formatExecutedDateLabel = (start: string, end: string | null): string => {
+    const fmt = (ymd: string, withYear: boolean) => new Date(ymd + 'T00:00:00Z').toLocaleDateString('en-US', {
+      timeZone: 'UTC', month: 'short', day: 'numeric', ...(withYear ? { year: 'numeric' } : {})
+    });
+    if (!end || end === start) return fmt(start, true);
+    const sameYear = start.slice(0, 4) === end.slice(0, 4);
+    return `${fmt(start, !sameYear)} - ${fmt(end, true)}`;
   };
 
   void load(state.sort);

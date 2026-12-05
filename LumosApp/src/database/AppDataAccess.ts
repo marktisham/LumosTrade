@@ -150,11 +150,16 @@ export class AppDataAccess extends DataAccessBase {
           orderByClause = `b.Name ${filter.sortDirection.toUpperCase()}, a.Name ${filter.sortDirection.toUpperCase()}`;
         } else if (filter.sortColumn === 'AccountID') {
           orderByClause = `a.Name ${filter.sortDirection.toUpperCase()}`;
+        } else if (filter.sortColumn === 'TradeID') {
+          // The TradeID column is NULL for merged rows, so order by their newest trade instead
+          orderByClause = `MAX(t.TradeID) ${filter.sortDirection.toUpperCase()}`;
         }
         
         const query = `
           SELECT 
-            CASE WHEN MAX(sg.Name) IS NOT NULL THEN NULL ELSE MAX(t.TradeID) END AS TradeID,
+            -- A row that merges several trades has no single trade to link to
+            CASE WHEN MAX(sg.Name) IS NOT NULL OR COUNT(DISTINCT t.TradeID) > 1 THEN NULL ELSE MAX(t.TradeID) END AS TradeID,
+            COUNT(DISTINCT t.TradeID) AS TradeCount,
             t.AccountID,
             a.BrokerID,
             COALESCE(sg.Name, t.Symbol) AS Symbol,
@@ -207,7 +212,12 @@ export class AppDataAccess extends DataAccessBase {
         if (!arr || arr.length === 0) {
           return [];
         }
-        return arr.map(row => super.mapTradeRowToTrade(row));
+        return arr.map(row => {
+          const trade = super.mapTradeRowToTrade(row) as any;
+          // Number of trades merged into this row
+          trade.TradeCount = Number(row.TradeCount ?? 1);
+          return trade;
+        });
       }
       const whereClause : string = filter.getWhereClause('t');
       let orderByClause: string = filter.getOrderByClause('t');
@@ -251,6 +261,10 @@ export class AppDataAccess extends DataAccessBase {
       } else if (filter.sortColumn === 'BrokerID') {
         // When sorting by broker, do secondary sort on account name
         orderByClause = `b.Name ${filter.sortDirection.toUpperCase()}, a.Name ${filter.sortDirection.toUpperCase()}`;
+      } else if (filter.sortColumn === 'TotalFees') {
+        // The Fees column shows the order's own fee. Unqualified, TotalFees resolves to the
+        // joined trade's total fees.
+        orderByClause = `o.Fees ${filter.sortDirection.toUpperCase()}`;
       } else {
         orderByClause = filter.getOrderByClause();
       }
@@ -308,6 +322,13 @@ export class AppDataAccess extends DataAccessBase {
         brokerWhere = ' AND a.BrokerID = ?';
       }
 
+      // Best daily net gain up to the selected period's end (and from AllTimeHighRangeStart, when set)
+      const peakGainSql = `(SELECT MAX(h.Balance - COALESCE(h.InvestedAmount, 0))
+            FROM AccountHistory h
+            WHERE h.AccountID = a.AccountID AND h.RollupPeriod = 1 AND h.Balance IS NOT NULL
+              AND h.PeriodEnd <= ab.PeriodEnd
+              AND (a.AllTimeHighRangeStart IS NULL OR h.PeriodEnd >= a.AllTimeHighRangeStart))`;
+
       const query = `
         SELECT 
           a.*, b.BrokerID AS b_BrokerID, b.Name AS b_Name,
@@ -325,9 +346,17 @@ export class AppDataAccess extends DataAccessBase {
           ab.OrdersExecuted AS ab_OrdersExecuted,
           ab.RollupPeriod AS ab_RollupPeriod,
           ab.Comment AS ab_Comment,
-          -- Compute drawdown from ATH for the selected period (use NULL if no balance or no ATH exists)
-          CASE WHEN ab.Balance IS NULL OR a.AllTimeHigh IS NULL THEN NULL ELSE (a.AllTimeHigh - ab.Balance) END AS a_DrawdownFromATH,
-          CASE WHEN ab.Balance IS NULL OR a.AllTimeHigh IS NULL OR a.AllTimeHigh = 0 THEN NULL ELSE ((a.AllTimeHigh - ab.Balance) / a.AllTimeHigh) END AS a_DrawdownPctFromATH,
+          -- Drawdown from ATH as of the selected period, with the same definition as
+          -- DataAccess.RefreshAccountATH: the best daily net gain (Balance - InvestedAmount) up to
+          -- the period end, less the period's net gain, never below 0. The ATH as of the period is
+          -- that peak gain plus the period's invested amount, so deposits and withdrawals made
+          -- after the period don't count. For the latest period this equals the stored values.
+          CASE WHEN ab.Balance IS NULL OR ${peakGainSql} IS NULL THEN NULL
+               ELSE GREATEST(0, ${peakGainSql} - (ab.Balance - COALESCE(ab.InvestedAmount, 0))) END AS a_DrawdownFromATH,
+          CASE WHEN ab.Balance IS NULL OR ${peakGainSql} IS NULL
+                    OR ${peakGainSql} + COALESCE(ab.InvestedAmount, 0) <= 0 THEN NULL
+               ELSE GREATEST(0, ${peakGainSql} - (ab.Balance - COALESCE(ab.InvestedAmount, 0)))
+                    / (${peakGainSql} + COALESCE(ab.InvestedAmount, 0)) END AS a_DrawdownPctFromATH,
           a.AllTimeHigh AS a_AllTimeHigh,
           a.AllTimeHighDate AS a_AllTimeHighDate,
           a.AllTimeHighRangeStart AS a_AllTimeHighRangeStart
@@ -805,8 +834,9 @@ export class AppDataAccess extends DataAccessBase {
       
       const orderByClause = filter.getOrderByClause(includeJoins || !filter.columns);
       
-      const accountJoin = includeJoins || !filter.columns ? 
-        'INNER JOIN Accounts a ON th.AccountID = a.AccountID AND a.Closed = 0' : '';
+      // Always join Accounts: the broker filter (a.BrokerID) needs it, and closed accounts are left out
+      // of every query, whichever columns are selected
+      const accountJoin = 'INNER JOIN Accounts a ON th.AccountID = a.AccountID AND a.Closed = 0';
       const brokerJoin = includeJoins || !filter.columns ? 
         'LEFT JOIN Brokers b ON a.BrokerID = b.BrokerID' : '';
       const tradeJoin = 'INNER JOIN Trades t ON th.TradeID = t.TradeID';

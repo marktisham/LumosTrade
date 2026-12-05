@@ -12,6 +12,9 @@ import { Conductor } from '../Conductor';
 import { Quote } from '../../interfaces/Quote';
 import { PlaceOrder } from '../../interfaces/PlaceOrder';
 
+/** Outcome of PlaceOrderHelper.ProcessOrders: how many orders were placed, and why each other order wasn't. */
+export type ProcessOrdersResult = { placed: number; errors: string[] };
+
 export class PlaceOrderHelper {
 
 
@@ -20,7 +23,11 @@ export class PlaceOrderHelper {
   // extended hours orders (since etrade only allows extended hours orders to be open
   // 1 day at a time, from 7am-8pm EST). 
   // This function is also called by the UI if user wants to open a new order immediately.
-  public static async ProcessOrders(): Promise<void> {
+  // Returns how many orders were placed and a user-readable message for each order that wasn't.
+  public static async ProcessOrders(): Promise<ProcessOrdersResult> {
+    const placedOrders: Array<{accountName: string; symbol: string; action: string; quantity: number; price: number; orderAmount: number; currentPrice?: number}> = [];
+    // One line per order that couldn't be placed, for the person who asked to place them
+    const userErrors: string[] = [];
     try {
       console.log('Starting ProcessOrders of any pending PlaceOrders...');
 
@@ -29,29 +36,38 @@ export class PlaceOrderHelper {
       const orders = (await DataAccess.GetAllPlaceOrders()).filter(o => this.AllowReprocess(o));
       if (!orders || orders.length === 0) {
         console.log('No pending PlaceOrders to process.');
-        return;
+        return { placed: 0, errors: [] };
       }
 
       const quotesMap = await this.FetchQuotesForOrders(orders);
 
-      const placedOrders: Array<{accountName: string; symbol: string; action: string; quantity: number; price: number; orderAmount: number; currentPrice?: number}> = [];
       const placementErrors: string[] = [];
       for (const order of orders) {
+        const describe = (accountName?: string) => {
+          const action = order.Action?.GetActionType?.() || String(order.Action ?? '');
+          const account = accountName ? ` in ${accountName}` : '';
+          return `${action} ${order.Quantity} ${order.Symbol}${account}`;
+        };
+        let accountName: string | undefined;
         try {
           // Load account and broker client
           const acct = await DataAccess.GetAccount(order.AccountID);
           if (!acct) {
             console.warn(`Skipping PlaceOrder ${order.PlaceOrderID}: Account ${order.AccountID} not found`);
+            userErrors.push(`${describe()}: not placed because account ${order.AccountID} was not found.`);
             continue;
           }
+          accountName = acct.Name || undefined;
 
           const client = await BrokerManager.MapAccountToBroker(order.AccountID);
           if (!client) {
             console.warn(`Skipping PlaceOrder ${order.PlaceOrderID}: No broker client for account ${order.AccountID}`);
+            userErrors.push(`${describe(accountName)}: not placed because the account's broker isn't connected.`);
             continue;
           }
           if (!client.SupportsPlacingOrders()) {
             placementErrors.push(`PlaceOrder ${order.PlaceOrderID} not placed: Lumos can't place orders with ${client.GetBrokerName()} (Account=${acct.Name || order.AccountID}, Symbol=${order.Symbol}). Delete it and place the order with the broker.`);
+            userErrors.push(`${describe(accountName)}: not placed because Lumos can't place orders with ${client.GetBrokerName()}. Delete it and place the order with the broker.`);
             continue;
           }
 
@@ -65,6 +81,7 @@ export class PlaceOrderHelper {
           if (!preview) {
             const msg = `PreviewOrder returned null for PlaceOrder ${order.PlaceOrderID} - Account=${acct?.Name || order.AccountID}, Action=${order.Action?.GetActionType?.() || order.Action}, Symbol=${order.Symbol}, Quantity=${order.Quantity}, Amount=${order.OrderAmount}`;
             placementErrors.push(msg);
+            userErrors.push(`${describe(accountName)}: not placed because the broker's order preview failed.`);
             continue;
           }
 
@@ -73,6 +90,7 @@ export class PlaceOrderHelper {
           if (!placeResp) {
             const msg = `PlaceOrder failed or returned null for PlaceOrder ${order.PlaceOrderID} - Account=${acct?.Name || order.AccountID}, Action=${order.Action?.GetActionType?.() || order.Action}, Symbol=${order.Symbol}, Quantity=${order.Quantity}, Amount=${order.OrderAmount}`;
             placementErrors.push(msg);
+            userErrors.push(`${describe(accountName)}: not placed because the broker did not accept the order.`);
             continue;
           }
           console.log(`Successfully placed order, AccountID=${order.AccountID}, BrokerOrderID=${placeResp.BrokerOrderID}, Symbol=${order.Symbol}, Action=${order.Action.GetActionType()}, Quantity=${order.Quantity}, Price=${order.Price}`);
@@ -93,12 +111,21 @@ export class PlaceOrderHelper {
           order.BrokerOrderID = placeResp.BrokerOrderID;
           order.Status = OrderStatus.OPEN;
           order.LastUpdated = new Date();
-          await DataAccess.UpsertPlaceOrder(order);
+          try {
+            await DataAccess.UpsertPlaceOrder(order);
+          } catch (saveErr) {
+            // The order is live at the broker. Reporting it as "not placed" would invite placing it again,
+            // and the unsaved row (no status or broker order ID) would be picked up by the next run.
+            const saveText = saveErr instanceof Error ? saveErr.message : String(saveErr);
+            placementErrors.push(`ACTION REQUIRED: PlaceOrder ${order.PlaceOrderID} was placed with the broker (BrokerOrderID=${placeResp.BrokerOrderID}) but saving its status failed, so the next run would place it again. Account=${acct?.Name || order.AccountID}, Symbol=${order.Symbol}, Quantity=${order.Quantity}. Error=${saveText}`);
+            userErrors.push(`${describe(accountName)}: placed with the broker (order ${placeResp.BrokerOrderID}), but Lumos couldn't save that. Don't process orders again until this order shows as OPEN, or it will be placed a second time. Error: ${saveText}`);
+          }
 
         } catch (err) {
           const errText = err instanceof Error ? err.message : String(err);
           const errMsg = `Error processing PlaceOrder ${order.PlaceOrderID} - Account=${order.AccountID}, Action=${order.Action?.GetActionType?.() || order.Action}, Symbol=${order.Symbol}, Quantity=${order.Quantity}, Amount=${order.OrderAmount}, Error=${errText}`;
           placementErrors.push(errMsg);
+          userErrors.push(`${describe(accountName)}: ${errText}`);
         }
       }
 
@@ -108,15 +135,23 @@ export class PlaceOrderHelper {
       }
       console.log(`ProcessOrders complete. Added ${placedOrders.length} orders.`);
 
-      // If any orders were placed, send an email-style log with details
-      if (placedOrders.length > 0) {
-        const { subject, body } = PlaceOrderHelper.BuildPlacedOrdersEmail(placedOrders);
-        LogHelper.LogForEmail(body, subject);
-      }
-
     } catch (err) {
       ErrorHelper.LogErrorForGCP(err, 'ProcessOrders');
+      const errText = err instanceof Error ? err.message : String(err);
+      userErrors.push(`Processing orders stopped early: ${errText}`);
     }
+
+    // If any orders were placed, send an email-style log with details
+    if (placedOrders.length > 0) {
+      try {
+        const { subject, body } = PlaceOrderHelper.BuildPlacedOrdersEmail(placedOrders);
+        LogHelper.LogForEmail(body, subject);
+      } catch (err) {
+        ErrorHelper.LogErrorForGCP(err, 'ProcessOrders.PlacedOrdersEmail');
+      }
+    }
+
+    return { placed: placedOrders.length, errors: userErrors };
   }
 
   private static async FetchQuotesForOrders(orders: PlaceOrder[]): Promise<Map<string, Quote>> {

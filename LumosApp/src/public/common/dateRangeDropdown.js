@@ -65,6 +65,16 @@
     setValue(value) {
       this.currentValue = value;
       this.updateLabel();
+      this.updateActiveItem();
+    }
+
+    // Move the "active" highlight in the rendered list to the current value (keeps any search filter).
+    updateActiveItem() {
+      const listContainer = document.getElementById(this.listContainerId);
+      if (!listContainer) return;
+      listContainer.querySelectorAll('.dropdown-item').forEach(el => {
+        el.classList.toggle('active', el.dataset.value === this.currentValue);
+      });
     }
 
     getValue() {
@@ -131,10 +141,12 @@
             div.classList.add('active');
           }
           
+          div.dataset.value = item.value;
           div.textContent = item.label;
           div.onclick = () => {
             this.currentValue = item.value;
             this.updateLabel();
+            this.updateActiveItem();
             this.onChange(item.value);
           };
           listContainer.appendChild(div);

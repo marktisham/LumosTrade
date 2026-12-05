@@ -79,7 +79,7 @@
 
 <script>
   window.lumos = window.lumos || {};
-  window.lumosAccountsBrokers = <%- JSON.stringify(brokers || []) %>;
+  window.lumosAccountsBrokers = <%- JSON.stringify(brokers || []).replace(/</g, '\\u003c') %>;
 </script>
 <script src="/common/bookmarkBar.js"></script>
 <script src="/common/errorUtils.js"></script>

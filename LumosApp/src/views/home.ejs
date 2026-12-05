@@ -132,7 +132,7 @@
             const a = document.createElement('a');
             a.href = `${cardUrl}?bookmark=${encodeURIComponent(bookmark.name)}`;
             a.onclick = (e) => e.stopPropagation();
-            a.innerHTML = `<i class="fa-solid fa-bookmark"></i> ${bookmark.name}`;
+            a.innerHTML = `<i class="fa-solid fa-bookmark"></i> ${escapeHtml(bookmark.name)}`;
             li.appendChild(a);
             list.appendChild(li);
           });

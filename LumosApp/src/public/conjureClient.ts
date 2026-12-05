@@ -398,7 +398,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 } else if (['line', 'bar', 'bubble', 'pie', 'column'].includes(data.kind)) {
                     renderChart(data, chartDiv);
                 } else {
-                    chartDiv.innerHTML = `<pre class="bg-light p-3 border rounded">${data.message || JSON.stringify(data, null, 2)}</pre>`;
+                    chartDiv.innerHTML = `<pre class="bg-light p-3 border rounded">${escapeHtml(data.message || JSON.stringify(data, null, 2))}</pre>`;
                 }
 
                 canvas.style.display = 'block';
@@ -596,7 +596,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 const currentGain = this.point ? this.point.y : null;
                 const currentValue = this.point ? this.point.z : null;
                 return [
-                    `<div><strong>${symbol}</strong></div>`,
+                    `<div><strong>${escapeHtml(symbol)}</strong></div>`,
                     `<div>Current Value: ${formatCurrency(currentValue)}</div>`,
                     `<div>Current Gain: ${formatCurrency(currentGain)}</div>`
                 ].join('');

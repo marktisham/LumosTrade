@@ -74,9 +74,9 @@
 <script src="https://code.highcharts.com/highcharts.js"></script>
 <script>
   window.lumos = window.lumos || {};
-  window.lumos.milestones = <%- JSON.stringify(milestones) %>;
+  window.lumos.milestones = <%- JSON.stringify(milestones).replace(/</g, '\\u003c') %>;
   window.lumos.showMilestonesOnCharts = <%- JSON.stringify(typeof showMilestonesOnCharts === 'undefined' ? true : showMilestonesOnCharts) %>;
-  window.lumosAccountsBrokers = <%- JSON.stringify(brokers || []) %>;
+  window.lumosAccountsBrokers = <%- JSON.stringify(brokers || []).replace(/</g, '\\u003c') %>;
 </script>
 <script src="/common/bookmarkBar.js"></script>
 <script src="/common/dateRangeDropdown.js"></script>

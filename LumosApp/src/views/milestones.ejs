@@ -76,7 +76,7 @@
 
 <script>
   window.lumos = window.lumos || {};
-  window.lumos.accounts = <%- JSON.stringify(accounts) %>;
+  window.lumos.accounts = <%- JSON.stringify(accounts).replace(/</g, '\\u003c') %>;
 </script>
 <style>
   /* Match account balances title styling: hover underline and pointer */

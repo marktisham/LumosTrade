@@ -72,6 +72,10 @@ export default async function milestonesRequest(req: Request, res: Response) {
           res.status(400).json({ error: 'Invalid DayEnd date' });
           return;
         }
+        if (dayEndDate.getTime() < dayStartDate.getTime()) {
+          res.status(400).json({ error: 'Day End must be on or after Day Start' });
+          return;
+        }
       }
 
       const accId = accountId ? Number(accountId) : null;
@@ -125,6 +129,10 @@ export default async function milestonesRequest(req: Request, res: Response) {
         dayEndDate = new Date(dayEnd);
         if (isNaN(dayEndDate.getTime())) {
           res.status(400).json({ error: 'Invalid DayEnd date' });
+          return;
+        }
+        if (dayEndDate.getTime() < dayStartDate.getTime()) {
+          res.status(400).json({ error: 'Day End must be on or after Day Start' });
           return;
         }
       }
