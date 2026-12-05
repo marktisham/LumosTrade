@@ -150,11 +150,16 @@ export class AppDataAccess extends DataAccessBase {
           orderByClause = `b.Name ${filter.sortDirection.toUpperCase()}, a.Name ${filter.sortDirection.toUpperCase()}`;
         } else if (filter.sortColumn === 'AccountID') {
           orderByClause = `a.Name ${filter.sortDirection.toUpperCase()}`;
+        } else if (filter.sortColumn === 'TradeID') {
+          // The TradeID column is NULL for merged rows, so order by their newest trade instead
+          orderByClause = `MAX(t.TradeID) ${filter.sortDirection.toUpperCase()}`;
         }
         
         const query = `
           SELECT 
-            CASE WHEN MAX(sg.Name) IS NOT NULL THEN NULL ELSE MAX(t.TradeID) END AS TradeID,
+            -- A row that merges several trades has no single trade to link to
+            CASE WHEN MAX(sg.Name) IS NOT NULL OR COUNT(DISTINCT t.TradeID) > 1 THEN NULL ELSE MAX(t.TradeID) END AS TradeID,
+            COUNT(DISTINCT t.TradeID) AS TradeCount,
             t.AccountID,
             a.BrokerID,
             COALESCE(sg.Name, t.Symbol) AS Symbol,
@@ -207,7 +212,12 @@ export class AppDataAccess extends DataAccessBase {
         if (!arr || arr.length === 0) {
           return [];
         }
-        return arr.map(row => super.mapTradeRowToTrade(row));
+        return arr.map(row => {
+          const trade = super.mapTradeRowToTrade(row) as any;
+          // Number of trades merged into this row
+          trade.TradeCount = Number(row.TradeCount ?? 1);
+          return trade;
+        });
       }
       const whereClause : string = filter.getWhereClause('t');
       let orderByClause: string = filter.getOrderByClause('t');

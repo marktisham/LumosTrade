@@ -33,6 +33,8 @@ export type TradeResponse = {
   AvgExitPrice?: number | null;
   AccountName?: string;
   BrokerName?: string;
+  // Number of trades merged into this row (Group by Symbol Groups); 1 otherwise
+  TradeCount?: number;
 };
 
 type SortState = {
@@ -87,7 +89,8 @@ const mapTradeToResponse = (trade: Trade): TradeResponse => {
     AvgEntryPrice: trade.AvgEntryPrice ?? null,
     AvgExitPrice: trade.AvgExitPrice ?? null,
     AccountName: (trade as any).AccountName ?? undefined,
-    BrokerName: (trade as any).BrokerName ?? undefined
+    BrokerName: (trade as any).BrokerName ?? undefined,
+    TradeCount: (trade as any).TradeCount ?? 1
   };
 };
 

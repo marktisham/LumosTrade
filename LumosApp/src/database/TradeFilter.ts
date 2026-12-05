@@ -307,8 +307,9 @@ export class TradeFilter {
     // Date filtering:
     // - Always show ALL open trades (Closed = 0), regardless of date
     // - For closed trades (Closed = 1), apply the date range filter to CloseDate
-    
-    if (this.dateRange && this.dateRange !== 'ALL') {
+    // - A Trade ID names one trade, so it is found whatever its close date
+
+    if (this.tradeId === null && this.dateRange && this.dateRange !== 'ALL') {
       const dateRangeConditions: string[] = [];
       
       // Always include all open trades
