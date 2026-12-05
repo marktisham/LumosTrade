@@ -20,6 +20,8 @@ export type AccountHistoryResponse = {
   Comment: string | null;
   BalanceUpdateTime: string | null;
   PeriodEnd: string | null;
+  /** First day (YYYY-MM-DD, Eastern) of the rollup period ending on PeriodEnd: the Monday of a week, the first business day of a month. */
+  PeriodStart: string | null;
   DrawdownFromATH: number | null;
   DrawdownPctFromATH: number | null;
   AllTimeHigh: number | null;
@@ -45,6 +47,14 @@ type AccountsApiResponse = {
   sort: SortState;
 };
 
+// First day of the rollup period that ends on periodEnd, the same period the row's totals
+// (e.g. OrdersExecuted) were summed over (see RollupUtils.GetRollupPeriod).
+const getPeriodStart = (rollupPeriod: RollupPeriod, periodEnd: Date): string => {
+  // PeriodEnd is a calendar date stored at UTC midnight; noon UTC keeps the same Eastern date
+  const noonUtc = new Date(periodEnd.toISOString().substring(0, 10) + 'T12:00:00Z');
+  return RollupUtils.GetRollupPeriod(rollupPeriod, noonUtc)[0];
+};
+
 const mapToResponse = (account: Account, balance: AccountHistory | null): AccountHistoryResponse => {
   return {
     AccountID: account.AccountID ?? null,
@@ -63,6 +73,7 @@ const mapToResponse = (account: Account, balance: AccountHistory | null): Accoun
     Comment: balance?.Comment ?? null,
     BalanceUpdateTime: balance?.BalanceUpdateTime ? balance.BalanceUpdateTime.toISOString() : null,
     PeriodEnd: balance?.PeriodEnd ? balance.PeriodEnd.toISOString() : null,
+    PeriodStart: balance?.PeriodEnd ? getPeriodStart(Number(balance.RollupPeriod) || RollupPeriod.Daily, balance.PeriodEnd) : null,
     DrawdownFromATH: (account as any).DrawdownFromATH ?? null,
     DrawdownPctFromATH: (account as any).DrawdownPctFromATH ?? null,
     AllTimeHigh: (account as any).AllTimeHigh ?? null,
