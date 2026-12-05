@@ -43,4 +43,22 @@ describe('AppDataAccess.CalculateCombinedAllTimeHigh', () => {
     expect(result.PeriodEnd).toBe('2026-01-05');
     expect(result.Drawdown).toBe(0);
   });
+
+  it('should measure as of a past day, using only the days up to it', () => {
+    const rows = [
+      day('2026-01-02', 1000, 800), // gain 200
+      day('2026-01-05', 1300, 800), // gain 500, the high up to Jan 6
+      day('2026-01-06', 1200, 800), // gain 400
+      day('2026-01-07', 2700, 1800) // deposited 1000, gain 900: a later high
+    ];
+    const asOfJan6 = AppDataAccess.CalculateCombinedAllTimeHigh(rows, '2026-01-06')!;
+    expect(asOfJan6.PeriodEnd).toBe('2026-01-05');
+    expect(asOfJan6.AllTimeHigh).toBe(1300);
+    expect(asOfJan6.Drawdown).toBe(100);
+    const latest = AppDataAccess.CalculateCombinedAllTimeHigh(rows)!;
+    expect(latest.PeriodEnd).toBe('2026-01-07');
+    expect(latest.Drawdown).toBe(0);
+    // A period end after the last day (the current week or month) changes nothing
+    expect(AppDataAccess.CalculateCombinedAllTimeHigh(rows, '2026-01-31')).toEqual(latest);
+  });
 });

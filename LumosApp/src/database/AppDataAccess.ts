@@ -538,17 +538,23 @@ export class AppDataAccess extends DataAccessBase {
    * AllTimeHigh is the highest combined net gain plus today's combined invested amount; Drawdown is the highest combined
    * net gain minus today's. Uses the same combined daily history as GetAccountHistory, so an account missing on a day
    * counts at its latest values. Adding up each account's own high would overstate it: those fall on different days.
+   * asOf (YYYY-MM-DD): measure as of that day instead, using only the days up to it (for a past period on the Accounts
+   * page, like each account's drawdown in GetMostRecentAccountHistory).
    */
-  public static async GetCombinedAllTimeHigh(brokerId: number | null = null): Promise<CombinedAllTimeHigh | null> {
+  public static async GetCombinedAllTimeHigh(brokerId: number | null = null, asOf: string | null = null): Promise<CombinedAllTimeHigh | null> {
     const rows = await this.GetAccountHistory(
       new AccountHistoryFilter('PeriodEnd', 'asc', null, null, null, RollupPeriod.Daily, brokerId)
     );
-    return AppDataAccess.CalculateCombinedAllTimeHigh(rows);
+    return AppDataAccess.CalculateCombinedAllTimeHigh(rows, asOf);
   }
 
   /** See GetCombinedAllTimeHigh. rows: combined daily history in date order. */
-  public static CalculateCombinedAllTimeHigh(rows: Array<Pick<AccountHistory, 'PeriodEnd' | 'Balance' | 'InvestedAmount'>>): CombinedAllTimeHigh | null {
-    const days = rows.filter(r => r.Balance != null);
+  public static CalculateCombinedAllTimeHigh(
+    rows: Array<Pick<AccountHistory, 'PeriodEnd' | 'Balance' | 'InvestedAmount'>>,
+    asOf: string | null = null
+  ): CombinedAllTimeHigh | null {
+    const ymd = (d: Date | string) => new Date(d).toISOString().substring(0, 10);
+    const days = rows.filter(r => r.Balance != null && (asOf === null || ymd(r.PeriodEnd) <= asOf));
     if (days.length === 0) {
       return null;
     }
@@ -564,7 +570,7 @@ export class AppDataAccess extends DataAccessBase {
     const drawdown = Math.max(0, gainOf(peak) - gainOf(latest));
     return {
       AllTimeHigh: allTimeHigh,
-      PeriodEnd: new Date(peak.PeriodEnd).toISOString().substring(0, 10),
+      PeriodEnd: ymd(peak.PeriodEnd),
       Drawdown: drawdown,
       DrawdownPct: allTimeHigh > 0 ? drawdown / allTimeHigh : null
     };

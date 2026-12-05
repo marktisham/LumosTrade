@@ -595,7 +595,7 @@ const renderStatsSection = (container: HTMLElement, accounts: AccountBalanceRow[
     totalNetGainPct = totalNetGain / totalNetGainInvested;
   }
 
-  // Combined drawdown from the all-time high, as of the latest day and measured on net gain like each account's, so
+  // Combined drawdown from the all-time high, as of the period shown and measured on net gain like each account's, so
   // deposits and withdrawals don't count. The accounts' own highs fall on different days, so adding them up would overstate it.
   const totalATH = currentCombinedATH?.AllTimeHigh ?? null;
   const totalATHDrawdown = currentCombinedATH?.Drawdown ?? null;

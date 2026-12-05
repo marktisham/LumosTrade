@@ -287,7 +287,8 @@ export default async function accountsRequest(req: Request, res: Response) {
     const accounts = results.map(({ account, balance }) => mapToResponse(account, balance));
       // Include broker list for client-side filter dropdown
     const brokers = await DataAccess.GetBrokers();
-    const combinedAllTimeHigh = await AppDataAccess.GetCombinedAllTimeHigh(filter.brokerId ?? null);
+    // As of the period shown, like each account's drawdown
+    const combinedAllTimeHigh = await AppDataAccess.GetCombinedAllTimeHigh(filter.brokerId ?? null, periodEnd);
     const response: AccountsApiResponse & { refreshErrors?: string; operationType?: string } = {
       asOf: new Date().toISOString(),
       periodEnd,
