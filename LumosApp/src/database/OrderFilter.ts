@@ -3,6 +3,7 @@
  * helpers to validate and sanitize query parameters.
  */
 
+import { DateUtils } from 'lumostrade';
 import { DateFilter, DateFilterValue } from '../utils/DateFilter';
 import { SortDirection, TradeFilter } from './TradeFilter';
 
@@ -57,6 +58,8 @@ export class OrderFilter {
   dateRange: string;
   // Specific date filter for ExecutedTime (YYYY-MM-DD format, takes precedence over dateRange)
   executedDate: string | null;
+  // Optional last day (YYYY-MM-DD, inclusive) of a range starting at executedDate. Only used with executedDate.
+  executedDateEnd: string | null;
   // UTC range resolved by the request handler (e.g. for a 'MILESTONE:<id>' dateRange). Takes precedence over dateRange.
   resolvedDateRange: { start: Date; end: Date } | null = null;
 
@@ -72,7 +75,8 @@ export class OrderFilter {
     brokerOrderId: number | null = null,
     orderId: number | null = null,
     dateRange: string = 'ALL',
-    executedDate: string | null = null
+    executedDate: string | null = null,
+    executedDateEnd: string | null = null
   ) {
     this.sortColumn = sortColumn;
     this.sortDirection = sortDirection;
@@ -86,6 +90,7 @@ export class OrderFilter {
     this.orderId = orderId;
     this.dateRange = dateRange;
     this.executedDate = executedDate;
+    this.executedDateEnd = executedDateEnd;
   }
 
   /** Return an ORDER BY clause for SQL with validated column/direction. */
@@ -105,6 +110,22 @@ export class OrderFilter {
     }
     
     return `${this.sortColumn} ${direction}`;
+  }
+
+  /**
+   * UTC boundaries for the US Eastern days startDate through endDate (YYYY-MM-DD, inclusive); the end is
+   * exclusive (Eastern start of the day after endDate). Returns null if either date is invalid or end < start.
+   */
+  static getExecutedDateRange(startDate: string, endDate: string): { start: Date; end: Date } | null {
+    if (!DateFilter.isValidSpecificDate(startDate) || !DateFilter.isValidSpecificDate(endDate) || endDate < startDate) {
+      return null;
+    }
+    const last = new Date(endDate + 'T00:00:00Z');
+    const dayAfter = new Date(Date.UTC(last.getUTCFullYear(), last.getUTCMonth(), last.getUTCDate() + 1));
+    return {
+      start: DateUtils.GetEasternStartOfDayUTC(startDate),
+      end: DateUtils.GetEasternStartOfDayUTC(dayAfter.toISOString().slice(0, 10))
+    };
   }
 
   /** Return true if value is a valid OrderSortColumn. */
@@ -175,6 +196,7 @@ export class OrderFilter {
     orderId?: string,
     dateRange?: string,
     executedDate?: string,
+    executedDateEnd?: string,
     defaultColumn: OrderSortColumn = 'OrderID',
     defaultDirection: SortDirection = 'desc',
     defaultActionFilter: ActionFilter = 'all',
@@ -255,6 +277,14 @@ export class OrderFilter {
       }
     }
 
+    // Validate executedDateEnd (YYYY-MM-DD, on or after executedDate); without a valid executedDate it is ignored
+    let validatedExecutedDateEnd: string | null = null;
+    if (validatedExecutedDate && executedDateEnd !== undefined && executedDateEnd !== null && executedDateEnd !== '') {
+      if (DateFilter.isValidSpecificDate(executedDateEnd) && executedDateEnd >= validatedExecutedDate) {
+        validatedExecutedDateEnd = executedDateEnd;
+      }
+    }
+
     return new OrderFilter(
       validatedColumn, 
       validatedDirection, 
@@ -267,7 +297,8 @@ export class OrderFilter {
       validatedBrokerOrderId,
       validatedOrderId,
       validatedDateRange,
-      validatedExecutedDate
+      validatedExecutedDate,
+      validatedExecutedDateEnd
     );
   }
 
@@ -347,8 +378,13 @@ export class OrderFilter {
     }
 
     // Add date filter condition using DateFilter utility
-    // executedDate takes precedence over dateRange
-    if (this.executedDate !== null) {
+    // executedDate (optionally through executedDateEnd) takes precedence over dateRange
+    if (this.executedDate !== null && this.executedDateEnd !== null && this.executedDateEnd !== this.executedDate) {
+      const range = OrderFilter.getExecutedDateRange(this.executedDate, this.executedDateEnd);
+      if (range) {
+        conditions.push(DateFilter.getSqlConditionForRange('ExecutedTime', range, tableAlias));
+      }
+    } else if (this.executedDate !== null) {
       const specificDateCondition = DateFilter.getSqlConditionForSpecificDate('ExecutedTime', this.executedDate, tableAlias);
       if (specificDateCondition) {
         conditions.push(specificDateCondition);

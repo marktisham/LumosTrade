@@ -19,11 +19,11 @@
 </style>
 
 <script>
-  window.LUMOS_ACCOUNTS = <%- accountsJson %>;
-  window.LUMOS_SYMBOL_GROUPS = <%- symbolGroupsJson %>;
-  window.lumosAccountsBrokers = <%- JSON.stringify(brokers || []) %>;
+  window.LUMOS_ACCOUNTS = <%- accountsJson.replace(/</g, '\\u003c') %>;
+  window.LUMOS_SYMBOL_GROUPS = <%- symbolGroupsJson.replace(/</g, '\\u003c') %>;
+  window.lumosAccountsBrokers = <%- JSON.stringify(brokers || []).replace(/</g, '\\u003c') %>;
   window.lumos = window.lumos || {};
-  window.lumos.milestones = <%- JSON.stringify(milestones) %>;
+  window.lumos.milestones = <%- JSON.stringify(milestones || []).replace(/</g, '\\u003c') %>;
 </script>
 <script src="/common/bookmarkBar.js"></script>
 <script src="/common/searchableDropdown.js"></script>

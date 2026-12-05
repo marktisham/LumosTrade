@@ -171,7 +171,7 @@
 
 <script>
   window.lumos = window.lumos || {};
-  window.lumos.accounts = <%- JSON.stringify(accounts) %>;
+  window.lumos.accounts = <%- JSON.stringify(accounts).replace(/</g, '\\u003c') %>;
 </script>
 <% if (!isDemo) { %>
 <style>
@@ -179,5 +179,6 @@
     text-decoration: underline;
   }
 </style>
+<script src="/common/errorUtils.js"></script>
 <script src="/placeOrdersClient.js" defer></script>
 <% } %>

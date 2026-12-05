@@ -251,6 +251,10 @@ export class AppDataAccess extends DataAccessBase {
       } else if (filter.sortColumn === 'BrokerID') {
         // When sorting by broker, do secondary sort on account name
         orderByClause = `b.Name ${filter.sortDirection.toUpperCase()}, a.Name ${filter.sortDirection.toUpperCase()}`;
+      } else if (filter.sortColumn === 'TotalFees') {
+        // The Fees column shows the order's own fee. Unqualified, TotalFees resolves to the
+        // joined trade's total fees.
+        orderByClause = `o.Fees ${filter.sortDirection.toUpperCase()}`;
       } else {
         orderByClause = filter.getOrderByClause();
       }
