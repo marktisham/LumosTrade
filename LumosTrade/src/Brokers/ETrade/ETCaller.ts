@@ -241,6 +241,82 @@ export class ETCaller extends BrokerCaller {
     return responseMapper ? responseMapper(response.data) : response;
   }
 
+  /**
+   * POST that also retries when E*TRADE fails on its side (see IsTransientError).
+   * Only for requests that are safe to repeat, such as an order preview: never for placing an order.
+   */
+  public static async PostWithRetry(
+    oauthClient: OAuth1Client,
+    url: string,
+    data?: any,
+    retryDelaysMs: number[] = [2000, 5000]
+  ): Promise<any> {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await ETCaller.Post(oauthClient, url, data);
+      } catch (error: any) {
+        if (attempt >= retryDelaysMs.length || !ETCaller.IsTransientError(error)) throw error;
+        const delay = retryDelaysMs[attempt];
+        console.warn(`E*TRADE POST ${ETCaller.urlPath(url)} failed with a transient error (${ETCaller.DescribeErrorResponse(error)}); retrying in ${delay / 1000}s (${attempt + 1} of ${retryDelaysMs.length})`);
+        await new Promise(res => setTimeout(res, delay));
+      }
+    }
+  }
+
+  /**
+   * True when a failed request looks like a fault on E*TRADE's side rather than an answer from its API:
+   * no response at all (network error or timeout), any 5xx, or a 404 that carries no E*TRADE API error
+   * (E*TRADE's gateway sometimes returns an HTML "HTTP Status 404 – Not Found" page for a valid URL).
+   * A 5xx that carries an E*TRADE API error is treated as transient too: E*TRADE uses 500 for some
+   * rejections, but repeating a request that is safe to repeat costs only a few seconds.
+   */
+  public static IsTransientError(error: any): boolean {
+    const status: number | undefined = error?.response?.status;
+    if (status === undefined) return !!error?.isAxiosError || !!error?.code;
+    if (status >= 500) return true;
+    if (status === 404) return !ETCaller.HasETradeApiError(error.response.data);
+    return false;
+  }
+
+  /** True when a response body is an E*TRADE API error (XML or JSON with an error message). */
+  public static HasETradeApiError(data: any): boolean {
+    if (typeof data === 'string') return /<message>[^<]+<\/message>/.test(data);
+    return !!(data && typeof data === 'object' && data.Error?.message);
+  }
+
+  /**
+   * Short description of a failed response for logs, e.g. `HTTP 404, text/html: "HTTP Status 404 – Not Found ..."`.
+   * HTML tags are stripped and the body is cut to a few hundred characters.
+   */
+  public static DescribeErrorResponse(error: any): string {
+    const response = error?.response;
+    if (!response) return error?.code ? `no response (${error.code})` : 'no response';
+    const parts: string[] = [`HTTP ${response.status}`];
+    const contentType = response.headers?.['content-type'];
+    if (contentType) parts.push(String(contentType).split(';')[0]);
+    let body = response.data;
+    if (body !== undefined && body !== null && body !== '') {
+      if (typeof body !== 'string') {
+        try { body = JSON.stringify(body); } catch { body = String(body); }
+      }
+      const text = (body as string)
+        .replace(/<(script|style)[\s\S]*?<\/\1>/gi, ' ')
+        .replace(/<[^>]+>/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+      const maxLength = 300;
+      parts.push(text ? `"${text.length > maxLength ? text.slice(0, maxLength) + '...' : text}"` : 'empty body');
+    } else {
+      parts.push('empty body');
+    }
+    return parts.join(', ');
+  }
+
+  // The path of a URL without its host or query, for logs
+  private static urlPath(url: string): string {
+    try { return new URL(url).pathname; } catch { return url; }
+  }
+
   // PUT the supplied URL, renewing the access token if expired
   public static async Put(oauthClient: OAuth1Client, url: string, data?: any, responseMapper?: (data: any) => any): Promise<any> {
     try {
