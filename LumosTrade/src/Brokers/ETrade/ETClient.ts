@@ -238,7 +238,8 @@ export class ETClient implements BrokerClient {
       }
       const payload = JSON.stringify(previewOrderRequest);
 
-      const response = await ETCaller.Post(ETClient.oauthClient!, url, payload);
+      // A preview places nothing, so it's safe to retry when E*TRADE fails on its side
+      const response = await ETCaller.PostWithRetry(ETClient.oauthClient!, url, payload);
       const data = response?.data ?? {};
 
       // Delegate parsing to the response mapper; no local fallback logic here
@@ -424,22 +425,30 @@ export class ETClient implements BrokerClient {
    * @param err The error object (likely AxiosError)
    */
   protected formatETradeError(err: any): string {
-    // Try to extract <code> and <message> from XML error.response.data
-    if (err && err.response && err.response.data && typeof err.response.data === 'string') {
-      const xml = err.response.data;
-      const codeMatch = xml.match(/<code>([^<]+)<\/code>/);
-      const msgMatch = xml.match(/<message>([^<]+)<\/message>/);
-      const code = codeMatch && codeMatch[1] ? codeMatch[1].trim() : '';
-      const msg = msgMatch && msgMatch[1] ? msgMatch[1].trim() : '';
-      if (msg) {
-        let formatted = 'E*TRADE API error';
-        if (code) formatted += ` (code ${code})`;
-        formatted += `: ${msg}`;
-        return formatted;
-      }
+    const data = err?.response?.data;
+    let code = '';
+    let msg = '';
+    if (typeof data === 'string') {
+      // Try to extract <code> and <message> from an XML error body
+      const codeMatch = data.match(/<code>([^<]+)<\/code>/);
+      const msgMatch = data.match(/<message>([^<]+)<\/message>/);
+      code = codeMatch && codeMatch[1] ? codeMatch[1].trim() : '';
+      msg = msgMatch && msgMatch[1] ? msgMatch[1].trim() : '';
+    } else if (data && typeof data === 'object' && data.Error?.message) {
+      // JSON error body: { Error: { code, message } }
+      code = data.Error.code !== undefined ? String(data.Error.code).trim() : '';
+      msg = String(data.Error.message).trim();
     }
-    return err && err.message ? err.message : String(err);
-  }  
+    if (msg) {
+      let formatted = 'E*TRADE API error';
+      if (code) formatted += ` (code ${code})`;
+      formatted += `: ${msg}`;
+      return formatted;
+    }
+    const base = err && err.message ? err.message : String(err);
+    // No E*TRADE API error in the response: say what E*TRADE sent instead, so the failure can be diagnosed
+    return err?.response ? `${base} (${ETCaller.DescribeErrorResponse(err)})` : base;
+  }
 }
 
 
